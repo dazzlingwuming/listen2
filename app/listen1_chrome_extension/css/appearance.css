@@ -150,10 +150,12 @@
 .modern-body.theme-anime .editorial-hero {
   position: relative;
   min-height: 280px;
-  border-radius: 20px;
+  border: 1px solid var(--ui-border);
+  border-radius: 22px;
   overflow: hidden;
   background: var(--ui-surface-soft);
-  padding: 32px;
+  padding: 34px 36px;
+  box-shadow: 0 12px 32px rgba(24, 16, 26, 0.06);
   isolation: isolate;
 }
 .modern-body.theme-anime .editorial-hero::after {
@@ -165,10 +167,12 @@
 .theme-hero-scene {
   position: absolute;
   inset: 0 0 0 auto;
-  width: 55%;
+  width: 60%;
   height: 100%;
   object-fit: cover;
   z-index: -2;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 28%, #000 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 28%, #000 100%);
 }
 .theme-hero-character {
   position: absolute;
@@ -181,11 +185,16 @@
   z-index: -1;
 }
 .modern-body.theme-anime .editorial-hero-copy {
-  width: 51%;
+  width: 56%;
   box-sizing: border-box;
-  padding: 12px 24px 12px 0;
-  background: var(--ui-surface-soft);
-  border-radius: 0 45% 45% 0;
+  padding: 10px 36px 10px 0;
+  background: linear-gradient(
+    90deg,
+    var(--ui-surface-soft) 0%,
+    var(--ui-surface-soft) 72%,
+    transparent 100%
+  );
+  border-radius: 0;
 }
 .modern-body.theme-anime .editorial-hero h1 {
   font-size: clamp(24px, 2.5vw, 36px);
@@ -357,6 +366,27 @@
   text-shadow: none;
   font-size: 25px;
   transform: none;
+}
+.modern-body.theme-anime
+  .modern-player-state
+  .songdetail-wrapper
+  .now-playing-layout
+  .now-playing-lyrics
+  .lyric
+  p.highlight.translate {
+  color: var(--ui-muted) !important;
+  -webkit-text-fill-color: var(--ui-muted) !important;
+  font-size: 15px;
+  font-weight: 550;
+}
+.modern-body.theme-anime
+  .modern-player-state
+  .songdetail-wrapper
+  .now-playing-layout
+  .now-playing-lyrics
+  .lyric
+  p.highlight.translate::before {
+  display: none;
 }
 .modern-body.theme-night .theme-stage-art {
   height: clamp(200px, 40vh, 380px);

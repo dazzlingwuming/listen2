@@ -41,7 +41,6 @@ html:not([data-performance='quality']) .modern-body .playstatus .b::before {
   animation: none !important;
   filter: none !important;
 }
-html:not([data-performance='quality']) .modern-body .now-playing-card-core,
 html:not([data-performance='quality']) .modern-body .footerwrap,
 html:not([data-performance='quality']) .modern-body .lyric-picker {
   background: var(--ui-surface);

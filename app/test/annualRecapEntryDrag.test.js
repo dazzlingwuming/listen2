@@ -39,10 +39,16 @@ test("the annual recap entry is explicitly no-drag inside the drag-region naviga
   }
 });
 
-test("the annual recap entry is rendered inside the navigation in the main page", () => {
+test("the annual recap entry and page are rendered in both classic and modern layouts", () => {
   const html = fs.readFileSync(
     path.join(__dirname, "../listen1_chrome_extension/listen1.html"),
     "utf8"
   );
   assert.match(html, /class="settings annual-recap-entry"/);
+  const recapSections = html.match(/class="annual-recap-page"/g) || [];
+  assert.strictEqual(
+    recapSections.length,
+    2,
+    "both classic and modern layouts must render annual-recap-page"
+  );
 });

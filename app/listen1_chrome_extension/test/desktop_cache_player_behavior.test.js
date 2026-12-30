@@ -226,6 +226,58 @@ async function run() {
     1,
     'missing or malformed analysis must safely preserve original gain'
   );
+
+  // Archived loudness from cache miss must be reused on remote playback, and
+  // live loudness updates must update an active Howl smoothly.
+  const archivedPlayer = createPlayer({
+    getAudioCacheLookup() {
+      return Promise.resolve({
+        ok: true,
+        hit: false,
+        archivedLoudness: {
+          integratedLufs: -8,
+          truePeakDbtp: -0.5,
+          gainDb: -6,
+          targetLufs: -14,
+          analyzerVersion: 'bs1770-5-r128-webaudio-resample48-v2',
+          analyzedAt: 1760000000000,
+        },
+      });
+    },
+    bootstrapTrack(_track, success) {
+      success({
+        url: 'https://cdn.example/stream.m4s',
+        platform: 'bilibili',
+      });
+    },
+  });
+  archivedPlayer.player.playlist = [
+    { id: 'bitrack_v_BV1zz411c7mD-1', source: 'bilibili' },
+  ];
+  archivedPlayer.player.index = 0;
+  archivedPlayer.player.play();
+  await flush();
+  assert.strictEqual(
+    archivedPlayer.howls[0]._listen1TrackGain,
+    10 ** (-6 / 20),
+    'archived loudness must be applied when streaming a previously analyzed track'
+  );
+  archivedPlayer.player.applyLoudnessUpdate({
+    trackIds: ['bitrack_v_BV1zz411c7mD-1'],
+    loudness: {
+      integratedLufs: -18,
+      truePeakDbtp: -5,
+      gainDb: 4,
+      targetLufs: -14,
+      analyzerVersion: 'bs1770-5-r128-webaudio-resample48-v2',
+      analyzedAt: 1760000001000,
+    },
+  });
+  assert.strictEqual(
+    archivedPlayer.howls[0]._listen1TrackGain,
+    10 ** (4 / 20),
+    'live loudness updates must update the currently playing Howl'
+  );
 }
 
 run()

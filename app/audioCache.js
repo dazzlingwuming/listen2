@@ -249,6 +249,7 @@ class AudioCache {
     session,
     resolveBilibiliAudio,
     loudnessAnalyzer = null,
+    onLoudnessReady = null,
     now = () => Date.now(),
   }) {
     this.rootDir = rootDir;
@@ -257,6 +258,8 @@ class AudioCache {
     this.session = session;
     this.resolveBilibiliAudio = resolveBilibiliAudio;
     this.loudnessAnalyzer = loudnessAnalyzer;
+    this.onLoudnessReady =
+      typeof onLoudnessReady === "function" ? onLoudnessReady : null;
     this.now = now;
     this.index = this.emptyIndex();
     this.jobs = new Map();
@@ -744,6 +747,7 @@ class AudioCache {
           cacheKey: key,
           contentSha256,
           filePath: this.filePath(key),
+          mimeType: entry.mimeType,
         })
       )
       .then((result) =>
@@ -801,6 +805,20 @@ class AudioCache {
       }
       entry.loudness = loudness;
       await this.persist();
+      if (loudness.status === "ready" && this.onLoudnessReady) {
+        try {
+          this.onLoudnessReady({
+            cacheKey,
+            trackIds: [...entry.trackIds],
+            bvid: entry.bvid,
+            cid: entry.cid,
+            sid: entry.sid,
+            loudness,
+          });
+        } catch (error) {
+          // Listener notifications must never break loudness persistence.
+        }
+      }
     });
   }
 
@@ -859,7 +877,56 @@ class AudioCache {
         await this.delete(cacheKey);
       }
     }
+    if (this.index.settings.loudnessNormalizationEnabled) {
+      const archived = this.findArchivedLoudness({
+        safeTrackId,
+        safeBvid,
+        safeCid,
+        legacy,
+        legacySid,
+      });
+      if (archived) {
+        return { ok: true, hit: false, archivedLoudness: archived };
+      }
+    }
     return { ok: true, hit: false };
+  }
+
+  findArchivedLoudness({
+    safeTrackId,
+    safeBvid,
+    safeCid,
+    legacy,
+    legacySid,
+  }) {
+    if (!this.loudnessAnalyzer) return null;
+    const prefix = legacy
+      ? `bilibili:audio:${legacySid}`
+      : safeBvid && safeCid > 0
+      ? `bilibili:video:${safeBvid}:${safeCid}:`
+      : "";
+    for (const archive of Object.values(this.index.loudnessArchive || {})) {
+      if (
+        !archive ||
+        !archive.loudness ||
+        archive.loudness.status !== "ready" ||
+        archive.loudness.analyzerVersion !== this.loudnessAnalyzer.version
+      ) {
+        continue;
+      }
+      if (legacy) {
+        if (archive.stableKey === prefix) return archive.loudness;
+      } else if (
+        (Array.isArray(archive.trackIds) &&
+          archive.trackIds.includes(safeTrackId)) ||
+        (prefix &&
+          typeof archive.stableKey === "string" &&
+          archive.stableKey.startsWith(prefix))
+      ) {
+        return archive.loudness;
+      }
+    }
+    return null;
   }
 
   async schedule(input = {}) {

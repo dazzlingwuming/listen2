@@ -989,23 +989,103 @@ angular.module('listenone').controller('PlayController', [
       loading: false,
       enabled: true,
       year: new Date().getFullYear(),
+      sortBy: 'plays',
       recordingSince: 0,
       summary: null,
     };
+    $scope.setAnnualListeningSort = (mode) => {
+      if (mode === 'plays' || mode === 'duration') {
+        $scope.annualListening.sortBy = mode;
+      }
+    };
+    $scope.annualDisplayedTracks = () => {
+      const summary = $scope.annualListening.summary;
+      if (!summary) return [];
+      if (
+        $scope.annualListening.sortBy === 'duration' &&
+        Array.isArray(summary.topTracksByDuration)
+      ) {
+        return summary.topTracksByDuration;
+      }
+      return Array.isArray(summary.topTracks) ? summary.topTracks : [];
+    };
+    $scope.annualDisplayedArtists = () => {
+      const summary = $scope.annualListening.summary;
+      if (!summary) return [];
+      if (
+        $scope.annualListening.sortBy === 'duration' &&
+        Array.isArray(summary.topArtistsByDuration)
+      ) {
+        return summary.topArtistsByDuration;
+      }
+      return Array.isArray(summary.topArtists) ? summary.topArtists : [];
+    };
+    $scope.annualHourBarHeight = (hourSeconds) => {
+      const hours =
+        ($scope.annualListening.summary &&
+          $scope.annualListening.summary.hours) ||
+        [];
+      const maxSeconds = hours.reduce(
+        (best, value) => Math.max(best, Number(value) || 0),
+        0
+      );
+      if (!(maxSeconds > 0)) return '4px';
+      const ratio = Math.max(0, Number(hourSeconds) || 0) / maxSeconds;
+      return `${Math.round(ratio * 108 + 4)}px`;
+    };
+    $scope.playAnnualRecapTrack = (track) => {
+      if (!track || !track.id) return;
+      const playable = {
+        id: track.id,
+        source: track.source || 'bilibili',
+        title: track.title || track.id,
+        artist: track.artist || '',
+        album: track.album || '',
+        img_url: track.imgUrl || '',
+        duration: Number(track.duration) || 0,
+      };
+      l1Player.addTrack(playable);
+      l1Player.playById(playable.id);
+    };
     $scope.formatListeningTime = (seconds) => {
-      const totalMinutes = Math.floor(Math.max(0, Number(seconds) || 0) / 60);
+      const safeSeconds = Math.max(0, Number(seconds) || 0);
+      if (safeSeconds > 0 && safeSeconds < 60) {
+        return `${Math.max(1, Math.round(safeSeconds))}s`;
+      }
+      const totalMinutes = Math.floor(safeSeconds / 60);
       if (totalMinutes < 60) return `${totalMinutes} ${i18next.t('_MINUTES')}`;
       const hours = Math.floor(totalMinutes / 60);
       const minutes = totalMinutes % 60;
       return `${hours}h ${minutes}m`;
     };
+    $scope.annualMonthBarHeight = (monthSeconds) => {
+      const months =
+        ($scope.annualListening.summary &&
+          $scope.annualListening.summary.months) ||
+        [];
+      const maxSeconds = months.reduce(
+        (best, item) => Math.max(best, Number(item && item.playedSeconds) || 0),
+        0
+      );
+      if (!(maxSeconds > 0)) return '4px';
+      const ratio = Math.max(0, Number(monthSeconds) || 0) / maxSeconds;
+      return `${Math.round(ratio * 144 + 4)}px`;
+    };
     $scope.refreshAnnualListeningSummary = () => {
       if (!isElectron()) return;
       $scope.annualListening.loading = true;
-      Promise.all([
-        MediaService.getListeningHistoryStatus(),
-        MediaService.getAnnualListeningSummary($scope.annualListening.year),
-      ])
+      const player = getPlayer(getPlayerMode());
+      const flushPromise =
+        player && typeof player.flushListeningHistory === 'function'
+          ? Promise.resolve(player.flushListeningHistory()).catch(() => null)
+          : Promise.resolve(null);
+      flushPromise
+        .then(() =>
+          Promise.all([
+            MediaService.getListeningHistoryStatus(),
+            MediaService.getAnnualListeningSummary($scope.annualListening.year),
+          ])
+        )
         .then(([status, summary]) => {
           $scope.$evalAsync(() => {
             $scope.annualListening.enabled = status.enabled !== false;
@@ -5074,11 +5154,32 @@ angular.module('listenone').controller('PlayController', [
     const onAudioCacheChanged = () => {
       if (!playControllerDestroyed) $scope.refreshAudioCacheStatus();
     };
+    const onAudioCacheLoudnessReady = (_event, payload) => {
+      if (playControllerDestroyed || !payload) return;
+      const player = getPlayer(getPlayerMode());
+      if (player && typeof player.applyLoudnessUpdate === 'function') {
+        player.applyLoudnessUpdate(payload);
+      }
+      $scope.refreshAudioCacheStatus();
+    };
+    let loudnessReadyIpcRenderer = null;
     if (isElectron()) {
       window.addEventListener(
         'listen2-audio-cache-changed',
         onAudioCacheChanged
       );
+      try {
+        const electron = require('electron');
+        if (electron && electron.ipcRenderer && electron.ipcRenderer.on) {
+          loudnessReadyIpcRenderer = electron.ipcRenderer;
+          loudnessReadyIpcRenderer.on(
+            'audio-cache:loudness-ready',
+            onAudioCacheLoudnessReady
+          );
+        }
+      } catch (error) {
+        loudnessReadyIpcRenderer = null;
+      }
       $scope.refreshAudioCacheStatus();
     }
 
@@ -5087,6 +5188,15 @@ angular.module('listenone').controller('PlayController', [
         'listen2-audio-cache-changed',
         onAudioCacheChanged
       );
+      if (
+        loudnessReadyIpcRenderer &&
+        typeof loudnessReadyIpcRenderer.removeListener === 'function'
+      ) {
+        loudnessReadyIpcRenderer.removeListener(
+          'audio-cache:loudness-ready',
+          onAudioCacheLoudnessReady
+        );
+      }
       playControllerDestroyed = true;
       lyricRequestToken += 1;
       cancelAudioCacheStatusPoll();

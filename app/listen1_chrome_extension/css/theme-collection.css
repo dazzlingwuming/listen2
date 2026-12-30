@@ -156,6 +156,8 @@
   --ui-subtle: var(--custom-subtle, #b0c4ce);
   --ui-accent: var(--custom-accent, #b6d9df);
   --ui-accent-rgb: var(--custom-accent-rgb, 182, 217, 223);
+  --ui-mint: var(--custom-mint, var(--custom-accent, #b6d9df));
+  --ui-mint-rgb: var(--custom-mint-rgb, var(--custom-accent-rgb, 182, 217, 223));
   --ui-accent-soft: var(--custom-accent-soft, #304552);
   --ui-border: var(--custom-border, #3b515e);
   --ui-border-strong: var(--custom-border-strong, #5e7d8d);
@@ -176,6 +178,8 @@
   --ui-subtle: var(--daily-subtle, #b0c4ce);
   --ui-accent: var(--daily-accent, #b6d9df);
   --ui-accent-rgb: var(--daily-accent-rgb, 182, 217, 223);
+  --ui-mint: var(--daily-mint, var(--daily-accent, #b6d9df));
+  --ui-mint-rgb: var(--daily-mint-rgb, var(--daily-accent-rgb, 182, 217, 223));
   --ui-accent-soft: var(--daily-accent-soft, #304552);
   --ui-border: var(--daily-border, #3b515e);
   --ui-border-strong: var(--daily-border-strong, #5e7d8d);
@@ -486,24 +490,32 @@
   width: 36px;
   min-width: 36px;
   height: 36px;
-  padding: 8px;
+  padding: 0;
   margin-left: auto;
   border: 1px solid var(--ui-border);
-  border-radius: 10px;
-  background: var(--ui-surface);
+  border-radius: 50%;
+  background: var(--ui-surface-soft);
   color: var(--ui-accent);
   cursor: pointer;
+  transition: background-color 180ms ease, border-color 180ms ease,
+    color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
   -webkit-app-region: no-drag;
 }
+.modern-body.theme-designed .navigation .theme-gallery-launcher {
+  border-radius: var(--collection-radius);
+}
 .theme-gallery-launcher svg {
-  width: 19px;
-  height: 19px;
+  width: 17px;
+  height: 17px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.6;
+  stroke-width: 1.75;
 }
 .modern-body .navigation .theme-gallery-launcher:hover {
+  border-color: rgba(var(--ui-accent-rgb), 0.36);
   background: var(--ui-accent-soft);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(var(--ui-accent-rgb), 0.14);
 }
 
 /* Each discovery poster has one visual idea and one clear type treatment. */
@@ -641,9 +653,11 @@
   letter-spacing: -0.06em;
 }
 .modern-body.theme-scenic .editorial-hero {
-  min-height: 360px;
-  border: 0;
-  background: #211a1e;
+  min-height: 256px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #141720;
+  box-shadow: 0 24px 60px rgba(4, 7, 16, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 .collection-hero-scene {
   position: absolute;
@@ -652,26 +666,38 @@
   height: 100%;
   object-fit: cover;
   z-index: -2;
+  transition: transform 700ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.modern-body.theme-scenic .editorial-hero:hover .collection-hero-scene {
+  transform: scale(1.03);
 }
 .modern-body.theme-scenic .editorial-hero::before {
   content: '';
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: linear-gradient(90deg, #0d12175c, transparent 80%);
+  background: linear-gradient(
+      95deg,
+      rgba(9, 13, 22, 0.72) 0%,
+      rgba(9, 13, 22, 0.34) 48%,
+      rgba(9, 13, 22, 0.08) 100%
+    ),
+    linear-gradient(180deg, transparent 58%, rgba(9, 13, 22, 0.48) 100%);
 }
 .modern-body.theme-scenic .editorial-hero h1 {
-  color: #fff4eb;
-  font: 400 clamp(56px, 7vw, 100px) / 1.05 Georgia, 'Times New Roman', serif;
-  letter-spacing: -0.065em;
+  color: #fff8f2;
+  font: 500 clamp(48px, 6vw, 86px) / 1.04 Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.045em;
+  text-shadow: 0 10px 30px rgba(0, 0, 0, 0.34);
 }
 .modern-body.theme-scenic .editorial-hero-copy {
-  width: 70%;
+  width: 68%;
 }
 .modern-body.theme-scenic
   .editorial-hero
   :is(.editorial-kicker, .editorial-intro, .editorial-facts) {
-  color: #f9ecdf;
+  color: rgba(255, 246, 238, 0.92);
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
 }
 .modern-body.theme-ocean .editorial-hero h1 {
   font-style: italic;
@@ -1182,7 +1208,26 @@
   .lyric
   p.translate {
   font-size: 15px;
-  font-weight: 400;
+  font-weight: 450;
+}
+.modern-body.theme-designed
+  .modern-player-state
+  .songdetail-wrapper
+  .now-playing-layout
+  .lyric
+  p.highlight.translate {
+  color: var(--stage-muted) !important;
+  -webkit-text-fill-color: var(--stage-muted) !important;
+  font-size: 16px;
+  font-weight: 560;
+}
+.modern-body.theme-designed
+  .modern-player-state
+  .songdetail-wrapper
+  .now-playing-layout
+  .lyric
+  p.highlight.translate::before {
+  display: none;
 }
 .modern-body.theme-designed .lyric-picker {
   background: var(--stage-picker-bg);
@@ -1463,27 +1508,53 @@
   box-shadow: none !important;
 }
 .modern-body.theme-scenic .now-playing-layout .detail-head-cover {
-  width: min(100%, 36vh, 340px);
-  border-radius: 7px;
+  width: min(100%, 34vh, 316px);
+  border-radius: 20px;
+  position: relative;
+}
+.modern-body.theme-scenic .now-playing-layout .detail-head-cover::before {
+  content: '';
+  position: absolute;
+  inset: -14px;
+  z-index: -1;
+  border-radius: 30px;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(var(--ui-accent-rgb, 182, 217, 223), 0.34),
+    rgba(var(--ui-mint-rgb, 182, 217, 223), 0.14) 52%,
+    transparent 74%
+  );
+  filter: blur(22px);
+  opacity: calc(0.58 + var(--audio-beat, 0) * 0.35);
+  pointer-events: none;
 }
 .modern-body.theme-scenic .now-playing-layout .detail-head-cover img {
-  box-shadow: 0 22px 50px #0006, 0 0 0 1px #ffffff29;
+  border-radius: 20px;
+  box-shadow: 0 26px 58px rgba(0, 0, 0, 0.48),
+    0 0 0 1px rgba(255, 255, 255, 0.22);
 }
 .modern-body.theme-scenic .collection-player-label {
   padding-bottom: 4px;
 }
 .modern-body.theme-scenic .now-playing-copy {
-  margin-top: 4px;
+  margin-top: 8px;
 }
 .modern-body.theme-scenic .now-playing-layout .title h2 {
-  font-size: clamp(28px, 3.4vw, 48px);
+  font-size: clamp(26px, 3vw, 42px);
+  letter-spacing: -0.03em;
 }
 .modern-body.theme-scenic .now-playing-spectrum-shell {
   margin: 18px 26px 0;
 }
 .modern-body.theme-scenic .now-playing-layout .now-playing-lyrics {
-  padding-left: 20px;
-  border-left: 1px solid #ffffff24;
+  padding-left: 24px;
+  border-left: 1px solid rgba(255, 255, 255, 0.14);
+}
+.modern-body.theme-scenic .player-dock-surface.slidedown {
+  background: rgba(16, 20, 30, 0.72);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
 .modern-body.theme-scenic
@@ -1787,99 +1858,340 @@ html[data-performance='quality'] .terminal-cursor {
   }
 }
 
-/* A personal photograph becomes the palette of the entire workspace. */
-.modern-body.theme-custom .main .content {
-  background: linear-gradient(
-      color-mix(in srgb, var(--ui-bg) 94%, transparent),
-      color-mix(in srgb, var(--ui-bg) 94%, transparent)
+/* A personal photograph or daily wallpaper becomes the frosted atmosphere of the entire workspace. */
+.modern-body.theme-custom .main {
+  background: radial-gradient(
+      ellipse at 14% 8%,
+      rgba(var(--custom-accent-rgb, 182, 217, 223), 0.16),
+      transparent 48%
     ),
-    var(--custom-wallpaper) center / cover;
+    linear-gradient(
+      180deg,
+      rgba(var(--custom-bg-rgb, 20, 33, 43), 0.66),
+      rgba(var(--custom-bg-rgb, 20, 33, 43), 0.82)
+    ),
+    var(--custom-wallpaper) center / cover no-repeat;
+}
+.modern-body.theme-custom.theme-modern-light .main {
+  background: radial-gradient(
+      ellipse at 14% 8%,
+      rgba(var(--custom-accent-rgb, 182, 217, 223), 0.14),
+      transparent 48%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(var(--custom-bg-rgb, 240, 244, 248), 0.72),
+      rgba(var(--custom-bg-rgb, 240, 244, 248), 0.86)
+    ),
+    var(--custom-wallpaper) center / cover no-repeat;
+}
+.modern-body.theme-daily .main {
+  background: radial-gradient(
+      ellipse at 14% 8%,
+      rgba(var(--daily-accent-rgb, 182, 217, 223), 0.16),
+      transparent 48%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(var(--daily-bg-rgb, 20, 33, 43), 0.66),
+      rgba(var(--daily-bg-rgb, 20, 33, 43), 0.82)
+    ),
+    var(--daily-wallpaper, url('../images/themes/ocean-scene.webp')) center /
+      cover no-repeat;
+}
+.modern-body.theme-daily.theme-modern-light .main {
+  background: radial-gradient(
+      ellipse at 14% 8%,
+      rgba(var(--daily-accent-rgb, 182, 217, 223), 0.14),
+      transparent 48%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(var(--daily-bg-rgb, 240, 244, 248), 0.72),
+      rgba(var(--daily-bg-rgb, 240, 244, 248), 0.86)
+    ),
+    var(--daily-wallpaper, url('../images/themes/ocean-scene.webp')) center /
+      cover no-repeat;
+}
+.modern-body.theme-scenic:not(.theme-custom):not(.theme-daily) .main {
+  background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--ui-bg) 74%, transparent),
+      color-mix(in srgb, var(--ui-bg) 88%, transparent)
+    ),
+    var(--collection-scene) center / cover no-repeat;
+}
+.modern-body:is(.theme-custom, .theme-daily, .theme-scenic) .main .content {
+  background: transparent;
+}
+.modern-body.theme-custom .main .sidebar-content,
+.modern-body.theme-custom .main .sidebar-content.footerdef {
+  background: rgba(var(--custom-surface-rgb, 32, 48, 61), 0.68);
+  border-color: color-mix(in srgb, var(--ui-border-strong) 48%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  backdrop-filter: blur(22px) saturate(145%);
+}
+.modern-body.theme-daily .main .sidebar-content,
+.modern-body.theme-daily .main .sidebar-content.footerdef {
+  background: rgba(var(--daily-surface-rgb, 32, 48, 61), 0.68);
+  border-color: color-mix(in srgb, var(--ui-border-strong) 48%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  backdrop-filter: blur(22px) saturate(145%);
+}
+.modern-body.theme-custom .main .content .navigation {
+  background: rgba(var(--custom-surface-rgb, 32, 48, 61), 0.62);
+  border-bottom-color: color-mix(in srgb, var(--ui-border) 56%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
+}
+.modern-body.theme-daily .main .content .navigation {
+  background: rgba(var(--daily-surface-rgb, 32, 48, 61), 0.62);
+  border-bottom-color: color-mix(in srgb, var(--ui-border) 56%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
+}
+.modern-body.theme-custom .footer .footer-main.player-dock-surface:not(.slidedown) {
+  background: rgba(var(--custom-surface-rgb, 32, 48, 61), 0.78);
+  border-color: color-mix(in srgb, var(--ui-border-strong) 52%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  backdrop-filter: blur(24px) saturate(145%);
+}
+.modern-body.theme-daily .footer .footer-main.player-dock-surface:not(.slidedown) {
+  background: rgba(var(--daily-surface-rgb, 32, 48, 61), 0.78);
+  border-color: color-mix(in srgb, var(--ui-border-strong) 52%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  backdrop-filter: blur(24px) saturate(145%);
+}
+.modern-body.theme-custom .playlist-header,
+.modern-body.theme-custom .playlist-covers.discovery-card-grid li,
+.modern-body.theme-custom .settings-content .settings-section,
+.modern-body.theme-custom .daily-theme-info,
+.modern-body.theme-custom .annual-recap-metrics article,
+.modern-body.theme-custom .annual-recap-card {
+  background: rgba(var(--custom-surface-rgb, 32, 48, 61), 0.72);
+  border-color: color-mix(in srgb, var(--ui-border-strong) 46%, transparent);
+}
+.modern-body.theme-daily .playlist-header,
+.modern-body.theme-daily .playlist-covers.discovery-card-grid li,
+.modern-body.theme-daily .settings-content .settings-section,
+.modern-body.theme-daily .daily-theme-info,
+.modern-body.theme-daily .annual-recap-metrics article,
+.modern-body.theme-daily .annual-recap-card {
+  background: rgba(var(--daily-surface-rgb, 32, 48, 61), 0.72);
+  border-color: color-mix(in srgb, var(--ui-border-strong) 46%, transparent);
+}
+.modern-body.theme-custom .annual-recap-page {
+  background: linear-gradient(
+    145deg,
+    rgba(var(--custom-bg-rgb, 20, 33, 43), 0.68),
+    rgba(var(--custom-bg-rgb, 20, 33, 43), 0.84)
+  );
+}
+.modern-body.theme-daily .annual-recap-page {
+  background: linear-gradient(
+    145deg,
+    rgba(var(--daily-bg-rgb, 20, 33, 43), 0.68),
+    rgba(var(--daily-bg-rgb, 20, 33, 43), 0.84)
+  );
+}
+[data-performance='balanced'] .modern-body.theme-custom .main .sidebar-content,
+[data-performance='reduced'] .modern-body.theme-custom .main .sidebar-content,
+[data-performance='balanced'] .modern-body.theme-custom .main .content .navigation,
+[data-performance='reduced'] .modern-body.theme-custom .main .content .navigation,
+[data-performance='balanced'] .modern-body.theme-custom .footer .footer-main.player-dock-surface:not(.slidedown),
+[data-performance='reduced'] .modern-body.theme-custom .footer .footer-main.player-dock-surface:not(.slidedown) {
+  background: rgba(var(--custom-surface-rgb, 32, 48, 61), 0.88);
+}
+[data-performance='balanced'] .modern-body.theme-daily .main .sidebar-content,
+[data-performance='reduced'] .modern-body.theme-daily .main .sidebar-content,
+[data-performance='balanced'] .modern-body.theme-daily .main .content .navigation,
+[data-performance='reduced'] .modern-body.theme-daily .main .content .navigation,
+[data-performance='balanced'] .modern-body.theme-daily .footer .footer-main.player-dock-surface:not(.slidedown),
+[data-performance='reduced'] .modern-body.theme-daily .footer .footer-main.player-dock-surface:not(.slidedown) {
+  background: rgba(var(--daily-surface-rgb, 32, 48, 61), 0.88);
 }
 .modern-body.theme-custom .editorial-hero::before {
   background: linear-gradient(
-    90deg,
-    rgba(var(--custom-stage-rgb), 0.75),
-    rgba(var(--custom-stage-rgb), 0.16)
-  );
+      95deg,
+      rgba(var(--custom-stage-rgb, 20, 33, 43), 0.78) 0%,
+      rgba(var(--custom-stage-rgb, 20, 33, 43), 0.3) 54%,
+      rgba(var(--custom-stage-rgb, 20, 33, 43), 0.08) 100%
+    ),
+    linear-gradient(
+      180deg,
+      transparent 58%,
+      rgba(var(--custom-stage-rgb, 20, 33, 43), 0.45) 100%
+    );
 }
 .modern-body.theme-custom .collection-stage-backdrop::after {
   background: linear-gradient(
-    90deg,
-    rgba(var(--custom-stage-rgb), 0.46),
-    rgba(var(--custom-stage-rgb), 0.83) 65%,
-    rgba(var(--custom-stage-rgb), 0.94)
-  );
+      105deg,
+      rgba(var(--custom-stage-rgb, 20, 33, 43), 0.48),
+      rgba(var(--custom-stage-rgb, 20, 33, 43), 0.78) 58%,
+      rgba(var(--custom-stage-rgb, 20, 33, 43), 0.92)
+    ),
+    radial-gradient(
+      ellipse at 24% 26%,
+      rgba(var(--custom-stage-accent-rgb, 182, 217, 223), 0.16),
+      transparent 55%
+    );
 }
 .modern-body.theme-custom .now-playing-stage,
 .modern-body.theme-custom .player-dock-surface.slidedown {
   --ui-accent: var(--custom-stage-accent);
   --ui-accent-rgb: var(--custom-stage-accent-rgb);
-  --ui-accent-soft: var(--custom-stage-bg);
+  --ui-mint: var(--custom-stage-mint, var(--custom-stage-accent));
+  --ui-mint-rgb: var(--custom-stage-mint-rgb, var(--custom-stage-accent-rgb));
+  --ui-accent-soft: color-mix(
+    in srgb,
+    var(--custom-stage-accent) 20%,
+    var(--custom-stage-bg)
+  );
   --ui-text: var(--custom-stage-text);
   --ui-muted: var(--custom-stage-muted);
   --ui-control-muted: var(--custom-stage-muted);
   --theme-on-accent: var(--custom-stage-bg);
   --stage-bg: var(--custom-stage-bg);
+  --stage-surface: color-mix(in srgb, var(--custom-stage-bg) 86%, white);
+  --stage-surface-strong: color-mix(in srgb, var(--custom-stage-bg) 78%, white);
+  --stage-surface-soft: color-mix(in srgb, var(--custom-stage-bg) 82%, white);
+  --stage-surface-hover: color-mix(in srgb, var(--custom-stage-bg) 72%, white);
+  --stage-border: color-mix(
+    in srgb,
+    var(--custom-stage-accent) 26%,
+    rgba(255, 255, 255, 0.14)
+  );
+  --stage-divider: rgba(255, 255, 255, 0.12);
+  --stage-picker-bg: color-mix(in srgb, var(--custom-stage-bg) 92%, black);
+  --stage-lyric-gradient: linear-gradient(
+    96deg,
+    var(--custom-stage-text) 0%,
+    var(--custom-stage-accent) 62%,
+    var(--custom-stage-mint, var(--custom-stage-accent)) 100%
+  );
+  --stage-title-gradient: linear-gradient(
+    96deg,
+    var(--custom-stage-text) 0%,
+    var(--custom-stage-mint, var(--custom-stage-accent)) 100%
+  );
   --stage-text: var(--custom-stage-text);
   --stage-muted: var(--custom-stage-muted);
   --stage-subtle: var(--custom-stage-muted);
   --stage-control-muted: var(--custom-stage-muted);
 }
-.modern-body.theme-daily .main .content {
-  background: linear-gradient(
-      color-mix(in srgb, var(--ui-bg) 94%, transparent),
-      color-mix(in srgb, var(--ui-bg) 94%, transparent)
-    ),
-    var(--daily-wallpaper, url('../images/themes/ocean-scene.webp')) center /
-      cover;
+.modern-body.theme-custom .now-playing-copy {
+  background: rgba(var(--custom-stage-rgb, 20, 33, 43), 0.62);
+  border: 1px solid rgba(var(--custom-stage-accent-rgb, 182, 217, 223), 0.24);
+  border-radius: 20px;
+  padding: 18px 22px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
+}
+.modern-body.theme-custom .player-dock-surface.slidedown {
+  background: rgba(var(--custom-stage-rgb, 20, 33, 43), 0.74);
+  border-color: rgba(var(--custom-stage-accent-rgb, 182, 217, 223), 0.24);
+}
+.modern-body.theme-custom .now-playing-stage .lyric-picker,
+.modern-body.theme-custom .player-dock-surface.slidedown .audio-effects-popover {
+  background: rgba(var(--custom-stage-rgb, 20, 33, 43), 0.94);
+  border-color: rgba(var(--custom-stage-accent-rgb, 182, 217, 223), 0.26);
 }
 .modern-body.theme-daily .editorial-hero::before {
   background: linear-gradient(
-    90deg,
-    rgba(var(--daily-stage-rgb, 20, 33, 43), 0.86),
-    rgba(var(--daily-stage-rgb, 20, 33, 43), 0.78)
-  );
+      95deg,
+      rgba(var(--daily-stage-rgb, 20, 33, 43), 0.76) 0%,
+      rgba(var(--daily-stage-rgb, 20, 33, 43), 0.28) 54%,
+      rgba(var(--daily-stage-rgb, 20, 33, 43), 0.08) 100%
+    ),
+    linear-gradient(
+      180deg,
+      transparent 58%,
+      rgba(var(--daily-stage-rgb, 20, 33, 43), 0.44) 100%
+    );
 }
 .modern-body.theme-daily .collection-stage-backdrop::after {
   background: linear-gradient(
-    90deg,
-    rgba(var(--daily-stage-rgb, 20, 33, 43), 0.46),
-    rgba(var(--daily-stage-rgb, 20, 33, 43), 0.83) 65%,
-    rgba(var(--daily-stage-rgb, 20, 33, 43), 0.94)
-  );
+      105deg,
+      rgba(var(--daily-stage-rgb, 20, 33, 43), 0.48),
+      rgba(var(--daily-stage-rgb, 20, 33, 43), 0.78) 58%,
+      rgba(var(--daily-stage-rgb, 20, 33, 43), 0.92)
+    ),
+    radial-gradient(
+      ellipse at 24% 26%,
+      rgba(var(--daily-stage-accent-rgb, 182, 217, 223), 0.16),
+      transparent 55%
+    );
 }
 .modern-body.theme-daily .now-playing-stage,
 .modern-body.theme-daily .player-dock-surface.slidedown {
   --ui-accent: var(--daily-stage-accent, #b6d9df);
   --ui-accent-rgb: var(--daily-stage-accent-rgb, 182, 217, 223);
-  --ui-accent-soft: var(--daily-stage-bg, #14212b);
+  --ui-mint: var(--daily-stage-mint, var(--daily-stage-accent, #b6d9df));
+  --ui-mint-rgb: var(
+    --daily-stage-mint-rgb,
+    var(--daily-stage-accent-rgb, 182, 217, 223)
+  );
+  --ui-accent-soft: color-mix(
+    in srgb,
+    var(--daily-stage-accent, #b6d9df) 20%,
+    var(--daily-stage-bg, #14212b)
+  );
   --ui-text: var(--daily-stage-text, #edf5f7);
   --ui-muted: var(--daily-stage-muted, #bfd1db);
   --ui-control-muted: var(--daily-stage-muted, #bfd1db);
   --theme-on-accent: var(--daily-stage-bg, #14212b);
   --stage-bg: var(--daily-stage-bg, #14212b);
-  --stage-surface: color-mix(in srgb, var(--stage-bg) 90%, white);
-  --stage-surface-strong: color-mix(in srgb, var(--stage-bg) 84%, white);
-  --stage-surface-soft: color-mix(in srgb, var(--stage-bg) 80%, white);
-  --stage-surface-hover: color-mix(in srgb, var(--stage-bg) 75%, white);
-  --stage-picker-bg: var(--stage-bg);
+  --stage-surface: color-mix(in srgb, var(--stage-bg) 86%, white);
+  --stage-surface-strong: color-mix(in srgb, var(--stage-bg) 78%, white);
+  --stage-surface-soft: color-mix(in srgb, var(--stage-bg) 82%, white);
+  --stage-surface-hover: color-mix(in srgb, var(--stage-bg) 72%, white);
+  --stage-border: color-mix(
+    in srgb,
+    var(--daily-stage-accent, #b6d9df) 26%,
+    rgba(255, 255, 255, 0.14)
+  );
+  --stage-divider: rgba(255, 255, 255, 0.12);
+  --stage-picker-bg: color-mix(in srgb, var(--stage-bg) 92%, black);
   --stage-lyric-gradient: linear-gradient(
-    var(--daily-stage-text, #edf5f7),
-    var(--daily-stage-text, #edf5f7)
+    96deg,
+    var(--daily-stage-text, #edf5f7) 0%,
+    var(--daily-stage-accent, #b6d9df) 62%,
+    var(--daily-stage-mint, var(--daily-stage-accent, #b6d9df)) 100%
+  );
+  --stage-title-gradient: linear-gradient(
+    96deg,
+    var(--daily-stage-text, #edf5f7) 0%,
+    var(--daily-stage-mint, var(--daily-stage-accent, #b6d9df)) 100%
   );
   --stage-text: var(--daily-stage-text, #edf5f7);
   --stage-muted: var(--daily-stage-muted, #bfd1db);
   --stage-subtle: var(--daily-stage-muted, #bfd1db);
   --stage-control-muted: var(--daily-stage-muted, #bfd1db);
 }
-/* The song card keeps its own surface; lyrics remain directly on the scene. */
+/* The song card uses translucent frosted glass; lyrics remain directly on the scene. */
 .modern-body.theme-daily .now-playing-copy {
-  background: rgba(var(--daily-stage-rgb, 20, 33, 43), 0.96);
-  border-radius: 16px;
-  padding: 16px 20px;
+  background: rgba(var(--daily-stage-rgb, 20, 33, 43), 0.66);
+  border: 1px solid rgba(var(--daily-stage-accent-rgb, 182, 217, 223), 0.24);
+  border-radius: 20px;
+  padding: 18px 22px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
+}
+.modern-body.theme-daily .player-dock-surface.slidedown {
+  background: rgba(var(--daily-stage-rgb, 20, 33, 43), 0.74);
+  border-color: rgba(var(--daily-stage-accent-rgb, 182, 217, 223), 0.24);
+}
+.modern-body.theme-daily .now-playing-stage .lyric-picker,
+.modern-body.theme-daily .player-dock-surface.slidedown .audio-effects-popover {
+  background: rgba(var(--daily-stage-rgb, 20, 33, 43), 0.94);
+  border-color: rgba(var(--daily-stage-accent-rgb, 182, 217, 223), 0.26);
 }
 .modern-body.theme-daily .now-playing-layout .now-playing-lyrics {
-  padding: 16px 20px;
+  padding: 16px 24px;
 }
 
 /* Photograph and illustrated themes show the scene through the entire lyric
@@ -1903,14 +2215,17 @@ html[data-performance='quality'] .terminal-cursor {
   .modern-player-state .songdetail-wrapper .now-playing-layout .lyric p,
 .modern-body:is(.theme-scenic, .theme-custom, .theme-daily, .theme-anime)
   .modern-player-state .songdetail-wrapper .now-playing-layout .lyric p.highlight {
-  text-shadow: 0 1px 3px var(--stage-bg);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.42);
 }
 .modern-body.theme-daily .collection-player-label {
   color: var(--daily-stage-text, #edf5f7);
-  background: var(--daily-stage-bg, #14212b);
-  border-radius: 8px;
-  padding: 8px 12px;
+  background: rgba(var(--daily-stage-rgb, 20, 33, 43), 0.56);
+  border: 1px solid rgba(var(--daily-stage-accent-rgb, 182, 217, 223), 0.24);
+  border-radius: 999px;
+  padding: 6px 14px;
   align-self: flex-start;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
 .daily-theme-info {
   display: grid;

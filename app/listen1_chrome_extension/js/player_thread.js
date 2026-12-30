@@ -8,13 +8,17 @@
     typeof window.Listen2AndroidHttpAdapter.isAvailable === 'function' &&
     window.Listen2AndroidHttpAdapter.isAvailable();
 
-  const prepareAudioAnalysis = (howl) => {
+  const prepareAudioAnalysis = (howl, normalizationEnabled) => {
+    const analysis = window.Listen1AudioAnalysis;
+    if (!analysis) return;
     if (
-      howl &&
-      window.Listen1AudioAnalysis &&
-      typeof window.Listen1AudioAnalysis.prepareHowl === 'function'
+      typeof normalizationEnabled === 'boolean' &&
+      typeof analysis.setLoudnessNormalizationEnabled === 'function'
     ) {
-      window.Listen1AudioAnalysis.prepareHowl(howl);
+      analysis.setLoudnessNormalizationEnabled(normalizationEnabled);
+    }
+    if (howl && typeof analysis.prepareHowl === 'function') {
+      analysis.prepareHowl(howl);
     }
   };
 
@@ -156,10 +160,73 @@
         : Date.now();
     }
 
-    beginListeningHistory(track) {
+    static parseDurationSeconds(value) {
+      if (typeof value === 'string') {
+        const match = /^(\d{1,3}):(\d{2})(?::(\d{2}))?$/.exec(value.trim());
+        if (match) {
+          return match[3] !== undefined
+            ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3])
+            : Number(match[1]) * 60 + Number(match[2]);
+        }
+      }
+      let seconds = Number(value);
+      if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+      if (seconds > 86400) seconds /= 1000;
+      return seconds;
+    }
+
+    static inferTrackSource(track) {
+      const explicit = String(
+        (track && (track.source || track.platform)) || ''
+      )
+        .trim()
+        .toLowerCase();
+      if (explicit && explicit !== 'unknown') return explicit;
+      const id = String((track && track.id) || '');
+      if (id.startsWith('bitrack_')) return 'bilibili';
+      if (id.startsWith('netrack_')) return 'netease';
+      if (id.startsWith('qqtrack_')) return 'qq';
+      if (id.startsWith('kgtrack_')) return 'kugou';
+      if (id.startsWith('kwtrack_')) return 'kuwo';
+      if (id.startsWith('mgtrack_')) return 'migu';
+      if (id.startsWith('local.track.')) return 'local';
+      if (id.startsWith('thtrack_')) return 'taihe';
+      return '';
+    }
+
+    getTrackDurationSeconds(track, howl = this.currentHowl) {
+      const howlDuration =
+        howl && typeof howl.duration === 'function'
+          ? Player.parseDurationSeconds(howl.duration())
+          : 0;
+      if (howlDuration > 0) return howlDuration;
+      return Player.parseDurationSeconds(track && track.duration);
+    }
+
+    beginListeningHistory(track, options = {}) {
       if (!track || !track.id) return;
       const current = this._listening_history_session;
-      if (current && current.track && current.track.id === track.id) {
+      const trackDuration = this.getTrackDurationSeconds(track);
+      const trackSource = Player.inferTrackSource(track);
+      if (
+        !options.forceNewSession &&
+        current &&
+        current.track &&
+        current.track.id === String(track.id)
+      ) {
+        if (trackDuration > 0) current.track.duration = trackDuration;
+        if (trackSource && !current.track.source) {
+          current.track.source = trackSource;
+        }
+        if (track.title && !current.track.title) {
+          current.track.title = String(track.title);
+        }
+        if (track.artist && !current.track.artist) {
+          current.track.artist = String(track.artist);
+        }
+        if (track.img_url && !current.track.img_url) {
+          current.track.img_url = String(track.img_url);
+        }
         current.lastClock = Player.listeningClock();
         current.lastPosition = this.getPlaybackPosition();
         return;
@@ -169,12 +236,12 @@
         sessionId: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
         track: {
           id: String(track.id),
-          source: String(track.source || track.platform || ''),
+          source: trackSource,
           title: String(track.title || ''),
           artist: String(track.artist || ''),
           album: String(track.album || ''),
           img_url: String(track.img_url || ''),
-          duration: Number(track.duration || 0),
+          duration: trackDuration,
         },
         cumulativePlayedSeconds: 0,
         lastSubmittedSeconds: 0,
@@ -183,13 +250,34 @@
       };
     }
 
-    sampleListeningHistory(allowSubmit = true) {
+    sampleListeningHistory(allowSubmit = true, options = {}) {
       const session = this._listening_history_session;
-      if (!session || !this.currentHowl || !this.currentHowl.playing()) return;
+      if (!session) return;
+      const liveDuration = this.getTrackDurationSeconds(
+        this.currentAudio || session.track,
+        this.currentHowl
+      );
+      if (liveDuration > 0) {
+        session.track.duration = liveDuration;
+      }
+      const ended = options.ended === true;
+      if (!ended && (!this.currentHowl || !this.currentHowl.playing())) return;
       const clock = Player.listeningClock();
-      const position = this.getPlaybackPosition();
       const wallSeconds = Math.max(0, (clock - session.lastClock) / 1000);
-      const forwardSeconds = Math.max(0, position - session.lastPosition);
+      let position = this.getPlaybackPosition();
+      let forwardSeconds;
+      if (ended) {
+        // Howler resets seek() to 0 and playing() to false before onend fires.
+        // Credit the remaining final segment bounded by real elapsed wall time.
+        const endTarget =
+          session.track.duration > session.lastPosition
+            ? session.track.duration
+            : session.lastPosition + wallSeconds;
+        forwardSeconds = Math.max(0, endTarget - session.lastPosition);
+        position = endTarget;
+      } else {
+        forwardSeconds = Math.max(0, position - session.lastPosition);
+      }
       // Count only forward media progress and cap it by elapsed wall time. This
       // rejects seek jumps and also avoids counting time while the stream stalls.
       session.cumulativePlayedSeconds += Math.min(
@@ -200,7 +288,7 @@
       session.lastPosition = position;
       if (
         allowSubmit &&
-        session.cumulativePlayedSeconds - session.lastSubmittedSeconds >= 15
+        session.cumulativePlayedSeconds - session.lastSubmittedSeconds >= 10
       ) {
         this.submitListeningHistory(false);
       }
@@ -213,28 +301,42 @@
       session.lastPosition = this.getPlaybackPosition();
     }
 
-    submitListeningHistory(finalize) {
+    submitListeningHistory(finalize, options = {}) {
       const session = this._listening_history_session;
-      if (!session) return;
-      this.sampleListeningHistory(false);
+      if (!session) return Promise.resolve(null);
+      this.sampleListeningHistory(false, options);
       const { cumulativePlayedSeconds } = session;
       if (
         MediaService &&
         typeof MediaService.ingestListeningHistory === 'function' &&
-        (cumulativePlayedSeconds > session.lastSubmittedSeconds || finalize)
+        (cumulativePlayedSeconds > session.lastSubmittedSeconds ||
+          (finalize && cumulativePlayedSeconds > 0))
       ) {
-        MediaService.ingestListeningHistory({
-          sessionId: session.sessionId,
-          track: session.track,
-          duration:
-            Number(this.currentHowl && this.currentHowl.duration()) ||
-            session.track.duration,
-          cumulativePlayedSeconds,
-          occurredAt: Date.now(),
-          finalize: finalize === true,
-        }).catch(() => {});
+        const effectiveDuration =
+          this.getTrackDurationSeconds(
+            this.currentAudio || session.track,
+            this.currentHowl
+          ) || session.track.duration;
         session.lastSubmittedSeconds = cumulativePlayedSeconds;
+        return Promise.resolve(
+          MediaService.ingestListeningHistory({
+            sessionId: session.sessionId,
+            track: {
+              ...session.track,
+              duration: effectiveDuration,
+            },
+            duration: effectiveDuration,
+            cumulativePlayedSeconds,
+            occurredAt: Date.now(),
+            finalize: finalize === true,
+          })
+        ).catch(() => null);
       }
+      return Promise.resolve(null);
+    }
+
+    flushListeningHistory() {
+      return this.submitListeningHistory(false);
     }
 
     pauseListeningHistory() {
@@ -242,10 +344,11 @@
       this.resetListeningHistorySample();
     }
 
-    finishListeningHistory() {
-      if (!this._listening_history_session) return;
-      this.submitListeningHistory(true);
+    finishListeningHistory(options = {}) {
+      if (!this._listening_history_session) return Promise.resolve(null);
+      const pending = this.submitListeningHistory(true, options);
       this._listening_history_session = null;
+      return pending;
     }
 
     static get PLAYBACK_STALL_TIMEOUT_MS() {
@@ -272,9 +375,9 @@
       return 5000;
     }
 
-    static getValidatedLoudnessGain(loudness, enabled = true) {
-      if (!enabled || !loudness || typeof loudness !== 'object') {
-        return 1;
+    static isValidLoudnessRecord(loudness) {
+      if (!loudness || typeof loudness !== 'object') {
+        return false;
       }
       const requiredNumbers = [
         loudness.integratedLufs,
@@ -282,24 +385,26 @@
         loudness.gainDb,
         loudness.targetLufs,
       ];
-      if (
-        !requiredNumbers.every((value) => Number.isFinite(value)) ||
-        loudness.integratedLufs < -100 ||
-        loudness.integratedLufs > 24 ||
-        loudness.truePeakDbtp < -200 ||
-        loudness.truePeakDbtp > 24 ||
-        loudness.targetLufs !== -14 ||
-        loudness.gainDb < -24 ||
-        loudness.gainDb > 12 ||
-        typeof loudness.analyzerVersion !== 'string' ||
-        !loudness.analyzerVersion.trim() ||
-        !(
-          (Number.isFinite(loudness.analyzedAt) && loudness.analyzedAt > 0) ||
-          (typeof loudness.analyzedAt === 'string' &&
-            loudness.analyzedAt.trim() &&
-            Number.isFinite(Date.parse(loudness.analyzedAt)))
-        )
-      ) {
+      return Boolean(
+        requiredNumbers.every((value) => Number.isFinite(value)) &&
+          loudness.integratedLufs >= -100 &&
+          loudness.integratedLufs <= 24 &&
+          loudness.truePeakDbtp >= -200 &&
+          loudness.truePeakDbtp <= 24 &&
+          loudness.targetLufs === -14 &&
+          loudness.gainDb >= -24 &&
+          loudness.gainDb <= 12 &&
+          typeof loudness.analyzerVersion === 'string' &&
+          loudness.analyzerVersion.trim() &&
+          ((Number.isFinite(loudness.analyzedAt) && loudness.analyzedAt > 0) ||
+            (typeof loudness.analyzedAt === 'string' &&
+              loudness.analyzedAt.trim() &&
+              Number.isFinite(Date.parse(loudness.analyzedAt))))
+      );
+    }
+
+    static getValidatedLoudnessGain(loudness, enabled = true) {
+      if (!enabled || !Player.isValidLoudnessRecord(loudness)) {
         return 1;
       }
       const linearGain = 10 ** (loudness.gainDb / 20);
@@ -316,10 +421,59 @@
         );
         if (track.howl) {
           track.howl._listen1TrackGain = track._listen1_loudness_gain;
+          track.howl._listen1Loudness = this._loudness_normalization_enabled
+            ? track._listen1_loudness || null
+            : null;
+          track.howl._listen1NormalizationEnabled =
+            this._loudness_normalization_enabled;
         }
       });
-      if (this.currentHowl) {
-        prepareAudioAnalysis(this.currentHowl);
+      prepareAudioAnalysis(
+        this.currentHowl,
+        this._loudness_normalization_enabled
+      );
+    }
+
+    applyLoudnessUpdate(payload) {
+      if (!payload || !payload.loudness) return;
+      const trackIdSet = new Set(
+        Array.isArray(payload.trackIds)
+          ? payload.trackIds.map((id) => String(id))
+          : []
+      );
+      if (payload.bvid && payload.cid) {
+        trackIdSet.add(`bitrack_v_${payload.bvid}-${payload.cid}`);
+      }
+      if (payload.sid) {
+        trackIdSet.add(`bitrack_${payload.sid}`);
+      }
+      if (!trackIdSet.size) return;
+      let updatedCurrent = false;
+      this.playlist.forEach((playlistTrack) => {
+        const track = playlistTrack;
+        if (!track || !trackIdSet.has(String(track.id || ''))) return;
+        track._listen1_loudness = payload.loudness;
+        track._listen1_loudness_gain = Player.getValidatedLoudnessGain(
+          payload.loudness,
+          this._loudness_normalization_enabled
+        );
+        if (track.howl) {
+          track.howl._listen1TrackGain = track._listen1_loudness_gain;
+          track.howl._listen1Loudness = this._loudness_normalization_enabled
+            ? payload.loudness
+            : null;
+          track.howl._listen1NormalizationEnabled =
+            this._loudness_normalization_enabled;
+        }
+        if (track === this.currentAudio) {
+          updatedCurrent = true;
+        }
+      });
+      if (updatedCurrent && this.currentHowl) {
+        prepareAudioAnalysis(
+          this.currentHowl,
+          this._loudness_normalization_enabled
+        );
       }
     }
 
@@ -1233,6 +1387,7 @@
       const { id: trackId } = this.currentAudio;
 
       if (isPlaying && this.playlist[idx].id === trackId) {
+        this.finishListeningHistory();
         this.pause();
       }
 
@@ -1268,6 +1423,7 @@
 
     clearPlaylist() {
       if (usesNativeAndroidPlayback()) return;
+      this.finishListeningHistory();
       this.clearPlaybackWatch();
       this.stopAll(); // stop the loadded track before remove list
       this.playlist = [];
@@ -1304,6 +1460,7 @@
       if (usesNativeAndroidPlayback()) return;
       if (list.length) {
         // stop current
+        this.finishListeningHistory();
         this.clearPlaybackWatch();
         this.stopAll();
         Howler.unload();
@@ -1343,6 +1500,9 @@
       }
       const idx = this.playlist.findIndex((audio) => audio.id === id);
       if (idx < 0) return;
+      if (idx === this.index && this._listening_history_session) {
+        this.finishListeningHistory();
+      }
       if (this._loop_mode === 2 && idx !== this.index) {
         this.resetShuffleState(idx);
       }
@@ -1801,7 +1961,7 @@
         },
       };
 
-      const retrieveRemoteMediaUrl = () => {
+      const retrieveRemoteMediaUrl = (archivedLoudness = null) => {
         MediaService.bootstrapTrack(
           msg.data,
           (bootinfo) => {
@@ -1829,10 +1989,21 @@
             }
             this.playlist[index]._audio_cache_descriptor =
               bootinfo.audioCacheDescriptor || null;
-            // A remote fallback is not an analyzed cache entry. Never carry a
-            // stale local-track gain into a rebuilt Howl.
-            this.playlist[index]._listen1_loudness = null;
-            this.playlist[index]._listen1_loudness_gain = 1;
+            // Reuse archived BS.1770 loudness when available from a prior
+            // analysis (e.g., temporary cache cleared on quit), otherwise
+            // clear any stale local gain so adaptive leveling takes over.
+            const validArchived =
+              !options.bypassAudioCache &&
+              Player.isValidLoudnessRecord(archivedLoudness)
+                ? archivedLoudness
+                : null;
+            this.playlist[index]._listen1_loudness = validArchived;
+            this.playlist[index]._listen1_loudness_gain = validArchived
+              ? Player.getValidatedLoudnessGain(
+                  validArchived,
+                  this._loudness_normalization_enabled
+                )
+              : 1;
 
             const urlCandidates = Player.getMediaUrlCandidates(bootinfo);
             if (!urlCandidates.length) {
@@ -1946,7 +2117,11 @@
             !entry ||
             !entry.url
           ) {
-            retrieveRemoteMediaUrl();
+            retrieveRemoteMediaUrl(
+              cacheResponse && cacheResponse.archivedLoudness
+                ? cacheResponse.archivedLoudness
+                : null
+            );
             return;
           }
           this.setMediaRetryState(msg.data, [entry.url], {
@@ -2036,7 +2211,10 @@
             self.beginPlaybackWatch(data.howl, data);
             self.armForegroundProgressTimeout(data.howl, data);
             self.beginListeningHistory(data);
-            prepareAudioAnalysis(self.currentHowl);
+            prepareAudioAnalysis(
+              self.currentHowl,
+              self._loudness_normalization_enabled
+            );
             if (navigator.mediaSession) {
               const { mediaSession } = navigator;
               mediaSession.playbackState = 'playing';
@@ -2114,6 +2292,13 @@
               Number(data.duration) !== loadedDuration
             ) {
               data.duration = loadedDuration;
+              if (
+                self._listening_history_session &&
+                self._listening_history_session.track &&
+                self._listening_history_session.track.id === String(data.id)
+              ) {
+                self._listening_history_session.track.duration = loadedDuration;
+              }
               self.sendPlaylistEvent();
             }
             self.sendPlayingEvent('Loaded');
@@ -2123,7 +2308,7 @@
               return;
             }
             self.clearPlaybackWatch();
-            self.finishListeningHistory();
+            self.finishListeningHistory({ ended: true });
             delete self._media_resume_positions[data.id];
             if (self.playNextQueuedTrack()) {
               self.sendPlayingEvent('Ended');
@@ -2199,6 +2384,12 @@
         )
           ? data._listen1_loudness_gain
           : 1;
+        createdHowl._listen1Loudness = this._loudness_normalization_enabled
+          ? data._listen1_loudness || null
+          : null;
+        createdHowl._listen1TrackId = String(data.id || '');
+        createdHowl._listen1NormalizationEnabled =
+          this._loudness_normalization_enabled;
         data.howl = createdHowl;
       }
 
@@ -2211,7 +2402,10 @@
             i.howl.stop();
           }
         });
-        prepareAudioAnalysis(this.currentHowl);
+        prepareAudioAnalysis(
+          this.currentHowl,
+          this._loudness_normalization_enabled
+        );
         this.currentHowl.play();
       }
     }
@@ -2502,6 +2696,13 @@
   const threadPlayer = new Player();
   threadPlayer.setRefreshRate();
   window.threadPlayer = threadPlayer;
+  if (typeof window.addEventListener === 'function') {
+    const flushBeforeUnload = () => {
+      threadPlayer.finishListeningHistory();
+    };
+    window.addEventListener('beforeunload', flushBeforeUnload);
+    window.addEventListener('pagehide', flushBeforeUnload);
+  }
 
   if (
     !usesNativeAndroidPlayback() &&

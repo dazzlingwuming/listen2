@@ -28,8 +28,11 @@ test("photographs produce their own hue and keep text and controls readable in b
       assert(contrast(rgb(p.text), rgb(p.surface)) >= 4.5);
       assert(contrast(rgb(p.muted), rgb(p.surface)) >= 4.5);
       assert(contrast(rgb(p.accent), rgb(p.surface)) >= 4.5);
+      assert(contrast(rgb(p.mint), rgb(p.surface)) >= 4.5);
       assert(contrast(rgb(p["on-accent"]), rgb(p.accent)) >= 4.5);
       assert(contrast(rgb(p["stage-text"]), rgb(p["stage-bg"])) >= 4.5);
+      assert.match(p["bg-rgb"], /^\d+, \d+, \d+$/);
+      assert.match(p["surface-rgb"], /^\d+, \d+, \d+$/);
     }
   }
   const ocean = extractSeed(new Uint8ClampedArray([20, 90, 180, 255]));
