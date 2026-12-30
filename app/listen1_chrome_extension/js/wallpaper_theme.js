@@ -54,6 +54,10 @@
     }
     return result;
   }
+  function hueDistance(a, b) {
+    const distance = Math.abs(a - b) % 360;
+    return Math.min(distance, 360 - distance);
+  }
   function extractSeed(pixels) {
     const buckets = new Map();
     let light = 0;
@@ -80,19 +84,44 @@
       hsl: rgbToHsl(...bucket.rgb.map((n) => n / bucket.weight)),
     }));
     const [hue, saturation] = tones[0].hsl;
-    const second = tones.find((tone) => {
-      const distance = Math.abs(tone.hsl[0] - hue);
-      return (
-        tone.weight > tones[0].weight * 0.3 &&
-        tone.hsl[1] > 0.2 &&
-        Math.min(distance, 360 - distance) > 35
-      );
-    });
+    const second = tones
+      .filter(
+        (tone) =>
+          tone.weight > tones[0].weight * 0.14 &&
+          tone.hsl[1] > 0.2 &&
+          hueDistance(tone.hsl[0], hue) > 28
+      )
+      .sort(
+        (a, b) =>
+          b.weight * (0.45 + b.hsl[1]) - a.weight * (0.45 + a.hsl[1])
+      )[0];
+    const accentHue = second ? second.hsl[0] : hue;
+    const accentSaturation = second ? second.hsl[1] : saturation;
+    const third = tones
+      .filter(
+        (tone) =>
+          tone.weight > tones[0].weight * 0.1 &&
+          tone.hsl[1] > 0.22 &&
+          hueDistance(tone.hsl[0], hue) > 24 &&
+          hueDistance(tone.hsl[0], accentHue) > 24
+      )
+      .sort(
+        (a, b) =>
+          b.weight * (0.4 + b.hsl[1]) - a.weight * (0.4 + a.hsl[1])
+      )[0];
+    const mintHue = third ? third.hsl[0] : (accentHue + 34) % 360;
+    const mintSaturation = third
+      ? third.hsl[1]
+      : accentSaturation > 0.08
+      ? clamp(accentSaturation * 0.88, 0.16, 0.74)
+      : accentSaturation;
     return {
       hue,
       saturation,
-      accentHue: second ? second.hsl[0] : hue,
-      accentSaturation: second ? second.hsl[1] : saturation,
+      accentHue,
+      accentSaturation,
+      mintHue,
+      mintSaturation,
       brightness: light / count,
     };
   }
@@ -100,54 +129,107 @@
     const dark =
       mode === 'dark' || (mode !== 'light' && seed.brightness < 0.62);
     const h = clamp(seed.hue, 0, 359.999);
-    const s = clamp(seed.saturation * 0.5, 0, 0.38);
+    const s = clamp(seed.saturation * 0.52, 0, 0.4);
+    const accentH = clamp(
+      Number.isFinite(seed.accentHue) ? seed.accentHue : h,
+      0,
+      359.999
+    );
+    const rawAccentS = clamp(
+      Number.isFinite(seed.accentSaturation)
+        ? seed.accentSaturation
+        : seed.saturation,
+      0,
+      1
+    );
+    const accentS =
+      rawAccentS > 0.08
+        ? clamp(Math.max(rawAccentS * 1.08, 0.42), 0.12, 0.78)
+        : rawAccentS;
+    const mintH = clamp(
+      Number.isFinite(seed.mintHue) ? seed.mintHue : (accentH + 34) % 360,
+      0,
+      359.999
+    );
+    const rawMintS = clamp(
+      Number.isFinite(seed.mintSaturation)
+        ? seed.mintSaturation
+        : rawAccentS * 0.88,
+      0,
+      1
+    );
+    const mintS =
+      rawMintS > 0.08
+        ? clamp(Math.max(rawMintS * 1.04, 0.36), 0.12, 0.74)
+        : rawMintS;
     const tone = (l) => hslToRgb(h, s, l);
-    const bg = tone(dark ? 0.075 : 0.94);
-    const surface = tone(dark ? 0.12 : 0.975);
+    const bg = tone(dark ? 0.075 : 0.945);
+    const surface = tone(dark ? 0.125 : 0.978);
+    const raised = tone(dark ? 0.175 : 0.995);
     const accent = readable(
-      hslToRgb(
-        seed.accentHue,
-        Math.min(seed.accentSaturation, 0.72),
-        dark ? 0.74 : 0.34
-      ),
+      hslToRgb(accentH, accentS, dark ? 0.74 : 0.35),
       surface,
       dark
     );
+    const mint = readable(
+      hslToRgb(mintH, mintS, dark ? 0.76 : 0.34),
+      surface,
+      dark
+    );
+    const accentSoft = hslToRgb(
+      accentH,
+      accentS > 0.08 ? clamp(accentS * 0.54, 0.14, 0.44) : s,
+      dark ? 0.23 : 0.9
+    );
     const stageBg = tone(0.065);
     const stageAccent = readable(
-      hslToRgb(seed.accentHue, Math.min(seed.accentSaturation, 0.72), 0.76),
+      hslToRgb(accentH, accentS, 0.76),
       stageBg,
       true
     );
+    const stageMint = readable(
+      hslToRgb(mintH, mintS, 0.78),
+      stageBg,
+      true
+    );
+    const stageText = readable(tone(0.95), stageBg, true);
+    const stageMuted = readable(tone(0.76), stageBg, true);
     const variables = {
       bg: hex(bg),
+      'bg-rgb': bg.join(', '),
       surface: hex(surface),
-      raised: hex(tone(dark ? 0.17 : 0.995)),
-      soft: hex(tone(dark ? 0.19 : 0.89)),
-      hover: hex(tone(dark ? 0.24 : 0.84)),
+      'surface-rgb': surface.join(', '),
+      raised: hex(raised),
+      'raised-rgb': raised.join(', '),
+      soft: hex(tone(dark ? 0.195 : 0.895)),
+      hover: hex(tone(dark ? 0.245 : 0.845)),
       text: hex(readable(tone(dark ? 0.95 : 0.13), surface, dark)),
       muted: hex(readable(tone(dark ? 0.72 : 0.37), surface, dark)),
       subtle: hex(readable(tone(dark ? 0.66 : 0.41), surface, dark)),
       accent: hex(accent),
       'accent-rgb': accent.join(', '),
+      mint: hex(mint),
+      'mint-rgb': mint.join(', '),
       'on-accent':
         contrast([15, 18, 21], accent) > contrast([255, 255, 255], accent)
           ? '#0f1215'
           : '#ffffff',
-      'accent-soft': hex(tone(dark ? 0.24 : 0.86)),
-      border: hex(tone(dark ? 0.25 : 0.8)),
-      'border-strong': hex(tone(dark ? 0.4 : 0.62)),
+      'accent-soft': hex(accentSoft),
+      border: hex(tone(dark ? 0.25 : 0.81)),
+      'border-strong': hex(tone(dark ? 0.4 : 0.63)),
       'stage-bg': hex(stageBg),
       'stage-rgb': stageBg.join(', '),
       'stage-accent': hex(stageAccent),
       'stage-accent-rgb': stageAccent.join(', '),
-      'stage-text': hex(tone(0.95)),
-      'stage-muted': hex(tone(0.76)),
+      'stage-mint': hex(stageMint),
+      'stage-mint-rgb': stageMint.join(', '),
+      'stage-text': hex(stageText),
+      'stage-muted': hex(stageMuted),
     };
     return {
       base: dark ? 'dark' : 'light',
       variables,
-      colors: [hex(bg), hex(accent), hex(tone(dark ? 0.95 : 0.13))],
+      colors: [hex(bg), hex(accent), hex(mint), hex(tone(dark ? 0.95 : 0.13))],
     };
   }
   function imageFromUrl(url) {

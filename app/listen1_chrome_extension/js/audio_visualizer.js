@@ -14,6 +14,34 @@
   const BAR_COUNT = 64;
   const FFT_SIZE = 2048;
   const MIN_ACTIVE_LEVEL = 0.004;
+  const LOUDNESS_TARGET_LUFS = -14;
+  const LOUDNESS_POLL_INTERVAL_MS = 50;
+  const LOUDNESS_INITIAL_ADAPTIVE_GAIN = 0.72;
+  const LOUDNESS_MIN_GAIN = 0.16;
+  const LOUDNESS_MAX_GAIN = 3.98;
+  const LOUDNESS_PEAK_CEILING = 0.9;
+  const LOUDNESS_SILENCE_GATE_LUFS = -46;
+  const LOUDNESS_RELATIVE_GATE_LU = 10;
+  const LOUDNESS_MOMENTARY_BLOCKS = 8; // 8 * 50ms = 400ms BS.1770 momentary block
+  const LOUDNESS_SETTLE_MS = 3500;
+  const LOUDNESS_MAX_INTEGRATION_MS = 45000;
+  const LOUDNESS_DEADBAND_DB = 1.5;
+  const LOUDNESS_MAX_LEARNED_TRACKS = 300;
+  // ITU-R BS.1770 48 kHz K-weighting biquad stages for real-time loudness estimation.
+  const K_SHELF = {
+    b0: 1.53512485958697,
+    b1: -2.69169618940638,
+    b2: 1.19839281085285,
+    a1: -1.69065929318241,
+    a2: 0.73248077421585,
+  };
+  const K_HPF = {
+    b0: 1,
+    b1: -2,
+    b2: 1,
+    a1: -1.99004745483398,
+    a2: 0.99007225036621,
+  };
   const EFFECT_PRESETS = {
     original: { preampDb: 0, filters: [] },
     'clear-vocals': {
@@ -79,10 +107,28 @@
     let analyser = null;
     let frequencyData = null;
     let waveformData = null;
+    let floatWaveformData = null;
     let currentHowl = null;
     let currentNode = null;
     let currentTap = null;
     let currentMode = 'idle';
+    let loudnessNormalizationEnabled = false;
+    let loudnessTimer = null;
+    const learnedTrackGains = new Map();
+    let adaptiveState = {
+      trackKey: '',
+      mode: 'off',
+      appliedGain: 1,
+      prevAppliedGain: 1,
+      baseGain: 1,
+      blockEnergies: [],
+      gatedEnergySum: 0,
+      gatedWeightMs: 0,
+      trackMaxInputPeak: 0,
+      activeMs: 0,
+      lastMeasuredLufs: null,
+      lastTickAt: 0,
+    };
     let connectionStartedAt = 0;
     let lastSignalAt = 0;
     let lastSampleAt = 0;
@@ -388,6 +434,10 @@
       analyser.smoothingTimeConstant = 0.24;
       frequencyData = new Uint8Array(analyser.frequencyBinCount);
       waveformData = new Uint8Array(analyser.fftSize);
+      floatWaveformData =
+        typeof Float32Array !== 'undefined'
+          ? new Float32Array(analyser.fftSize)
+          : null;
       return analyser;
     };
 
@@ -404,38 +454,142 @@
       return true;
     };
 
+    const trackKeyForHowl = (howl, node) => {
+      if (howl && typeof howl._listen1TrackId === 'string' && howl._listen1TrackId) {
+        return howl._listen1TrackId;
+      }
+      if (node && typeof node.currentSrc === 'string' && node.currentSrc) {
+        return node.currentSrc.split('?')[0];
+      }
+      return '';
+    };
+
+    const rememberLearnedGain = (trackKey, gain) => {
+      if (!trackKey || !Number.isFinite(gain) || gain <= 0) return;
+      if (learnedTrackGains.has(trackKey)) {
+        learnedTrackGains.delete(trackKey);
+      }
+      learnedTrackGains.set(
+        trackKey,
+        clamp(gain, LOUDNESS_MIN_GAIN, LOUDNESS_MAX_GAIN)
+      );
+      while (learnedTrackGains.size > LOUDNESS_MAX_LEARNED_TRACKS) {
+        const oldest = learnedTrackGains.keys().next().value;
+        learnedTrackGains.delete(oldest);
+      }
+    };
+
+    const validatedLoudnessMeta = (howl) => {
+      const meta = howl && howl._listen1Loudness;
+      if (!meta || typeof meta !== 'object') return null;
+      const integratedLufs = Number(meta.integratedLufs);
+      const truePeakDbtp = Number(meta.truePeakDbtp);
+      if (
+        !Number.isFinite(integratedLufs) ||
+        integratedLufs < -100 ||
+        integratedLufs > 24 ||
+        !Number.isFinite(truePeakDbtp) ||
+        truePeakDbtp < -200 ||
+        truePeakDbtp > 24
+      ) {
+        return null;
+      }
+      return { integratedLufs, truePeakDbtp };
+    };
+
+    const currentEffectPreampLinear = () => {
+      const activeId = (effectState && effectState.preset) || 'original';
+      const preset = EFFECT_PRESETS[activeId];
+      if (!preset || !Number.isFinite(preset.preampDb) || activeId === 'original') {
+        return 1;
+      }
+      return 10 ** (preset.preampDb / 20);
+    };
+
     const requestedTrackGain = (howl) => {
       const gain = Number(howl && howl._listen1TrackGain);
       return Number.isFinite(gain) && gain > 0 ? gain : 1;
     };
 
-    const applyTrackGain = (record, howl) => {
+    const computeTrackNormalizationPlan = (howl, node) => {
+      const staticGain = requestedTrackGain(howl);
+      const trackKey = trackKeyForHowl(howl, node);
+      if (!loudnessNormalizationEnabled) {
+        return {
+          mode: 'off',
+          initialGain: staticGain,
+          baseGain: staticGain,
+          trackKey,
+        };
+      }
+      const meta = validatedLoudnessMeta(howl);
+      if (meta || staticGain !== 1) {
+        // Offline EBU R128 / BS.1770-5 analysis already computed the constant
+        // true-peak-safe per-track gain. Keep it strictly constant so cached
+        // tracks never pump mid-song.
+        return {
+          mode: 'offline-static',
+          initialGain: staticGain,
+          baseGain: staticGain,
+          trackKey,
+        };
+      }
+      const learned = trackKey ? learnedTrackGains.get(trackKey) : null;
+      const startGain = Number.isFinite(learned)
+        ? learned
+        : LOUDNESS_INITIAL_ADAPTIVE_GAIN;
+      return {
+        mode: 'adaptive',
+        initialGain: startGain,
+        baseGain: startGain,
+        trackKey,
+      };
+    };
+
+    const setGainParam = (record, target, rampSeconds, immediate = false) => {
       if (!record || !record.gain || !record.gain.gain) {
         return false;
       }
       const gainParam = record.gain.gain;
-      const target = requestedTrackGain(howl);
+      const safeTarget = Number.isFinite(target) && target > 0 ? target : 1;
       const contextTime = Number.isFinite(record.context.currentTime)
         ? record.context.currentTime
         : 0;
       try {
-        if (typeof gainParam.cancelScheduledValues === 'function') {
-          gainParam.cancelScheduledValues(contextTime);
+        if (immediate) {
+          if (typeof gainParam.cancelScheduledValues === 'function') {
+            gainParam.cancelScheduledValues(contextTime);
+          }
+          if (typeof gainParam.setValueAtTime === 'function') {
+            gainParam.setValueAtTime(safeTarget, contextTime);
+          } else {
+            gainParam.value = safeTarget;
+          }
+          return true;
         }
-        if (typeof gainParam.setValueAtTime === 'function') {
-          gainParam.setValueAtTime(
-            Number.isFinite(gainParam.value) ? gainParam.value : 1,
-            contextTime
-          );
+        if (typeof gainParam.cancelAndHoldAtTime === 'function') {
+          gainParam.cancelAndHoldAtTime(contextTime);
+        } else {
+          if (typeof gainParam.cancelScheduledValues === 'function') {
+            gainParam.cancelScheduledValues(contextTime);
+          }
+          if (typeof gainParam.setValueAtTime === 'function') {
+            gainParam.setValueAtTime(
+              Number.isFinite(gainParam.value) ? gainParam.value : 1,
+              contextTime
+            );
+          }
         }
         if (typeof gainParam.linearRampToValueAtTime === 'function') {
-          gainParam.linearRampToValueAtTime(target, contextTime + 0.018);
+          gainParam.linearRampToValueAtTime(
+            safeTarget,
+            contextTime + rampSeconds
+          );
         } else {
-          gainParam.value = target;
+          gainParam.value = safeTarget;
         }
         return true;
       } catch (error) {
-        // A failed optional normalization must never leave the track muted.
         try {
           gainParam.value = 1;
         } catch (fallbackError) {
@@ -443,6 +597,358 @@
         }
         return false;
       }
+    };
+
+    const measurePostGainMomentary = () => {
+      if (!analyser) return null;
+      let length = 0;
+      let readFloat = false;
+      if (
+        floatWaveformData &&
+        typeof analyser.getFloatTimeDomainData === 'function'
+      ) {
+        analyser.getFloatTimeDomainData(floatWaveformData);
+        length = floatWaveformData.length;
+        readFloat = true;
+      } else if (
+        waveformData &&
+        typeof analyser.getByteTimeDomainData === 'function'
+      ) {
+        analyser.getByteTimeDomainData(waveformData);
+        length = waveformData.length;
+      }
+      if (!length) return null;
+
+      let sx1 = 0;
+      let sx2 = 0;
+      let sy1 = 0;
+      let sy2 = 0;
+      let hx1 = 0;
+      let hx2 = 0;
+      let hy1 = 0;
+      let hy2 = 0;
+      let sumSquares = 0;
+      let peak = 0;
+      for (let index = 0; index < length; index += 1) {
+        const sample = readFloat
+          ? floatWaveformData[index]
+          : (waveformData[index] - 128) / 128;
+        const absSample = Math.abs(sample);
+        if (absSample > peak) peak = absSample;
+        const shelfOut =
+          K_SHELF.b0 * sample +
+          K_SHELF.b1 * sx1 +
+          K_SHELF.b2 * sx2 -
+          K_SHELF.a1 * sy1 -
+          K_SHELF.a2 * sy2;
+        sx2 = sx1;
+        sx1 = sample;
+        sy2 = sy1;
+        sy1 = shelfOut;
+        const hpOut =
+          K_HPF.b0 * shelfOut +
+          K_HPF.b1 * hx1 +
+          K_HPF.b2 * hx2 -
+          K_HPF.a1 * hy1 -
+          K_HPF.a2 * hy2;
+        hx2 = hx1;
+        hx1 = shelfOut;
+        hy2 = hy1;
+        hy1 = hpOut;
+        sumSquares += hpOut * hpOut;
+      }
+      const meanSquare = sumSquares / length;
+      if (!(meanSquare > 1e-10) || peak < 0.002) {
+        return { lufs: -Infinity, meanSquare: 0, peak };
+      }
+      // AnalyserNode downmixes stereo (L+R)/2, so 2 * meanSquare approximates L+R BS.1770 energy.
+      const lufs = -0.691 + 10 * Math.log10(2 * meanSquare);
+      return { lufs, meanSquare, peak };
+    };
+
+    const stopLoudnessLeveler = () => {
+      if (loudnessTimer !== null) {
+        const clear = $window.clearInterval || clearInterval;
+        clear(loudnessTimer);
+        loudnessTimer = null;
+      }
+    };
+
+    const stepAdaptiveLoudness = (forcedDeltaMs) => {
+      if (
+        !loudnessNormalizationEnabled ||
+        currentMode !== 'html5-media' ||
+        !currentNode ||
+        !analyser ||
+        adaptiveState.mode !== 'adaptive'
+      ) {
+        return adaptiveState.appliedGain;
+      }
+      if (currentNode.paused || currentNode.ended) {
+        adaptiveState.lastTickAt = 0;
+        return adaptiveState.appliedGain;
+      }
+      const record = mediaSourceRecords.get(currentNode);
+      if (!record || !record.outputConnected) {
+        return adaptiveState.appliedGain;
+      }
+      const nowMs =
+        $window.performance && $window.performance.now
+          ? $window.performance.now()
+          : Date.now();
+      const deltaMs = clamp(
+        Number.isFinite(forcedDeltaMs)
+          ? forcedDeltaMs
+          : adaptiveState.lastTickAt
+          ? nowMs - adaptiveState.lastTickAt
+          : LOUDNESS_POLL_INTERVAL_MS,
+        10,
+        250
+      );
+      adaptiveState.lastTickAt = nowMs;
+
+      const measured = measurePostGainMomentary();
+      if (!measured || !Number.isFinite(measured.lufs) || measured.meanSquare <= 0) {
+        return adaptiveState.appliedGain;
+      }
+
+      // Compensate for the preceding analyser window midpoint gain to prevent
+      // post-gain control-loop phase-lag oscillation.
+      const effectPreamp = Math.max(0.1, currentEffectPreampLinear());
+      const windowGain = Math.max(
+        0.05,
+        0.5 * (adaptiveState.prevAppliedGain + adaptiveState.appliedGain)
+      );
+      const totalGain = windowGain * effectPreamp;
+      adaptiveState.prevAppliedGain = adaptiveState.appliedGain;
+
+      const inputEnergy = (2 * measured.meanSquare) / (totalGain * totalGain);
+      if (!(inputEnergy > 1e-10)) {
+        return adaptiveState.appliedGain;
+      }
+      const instantInputLufs = -0.691 + 10 * Math.log10(inputEnergy);
+      const inputPeak = measured.peak / totalGain;
+      adaptiveState.lastMeasuredLufs = measured.lufs;
+
+      // Absolute silence / quiet-intro gate: never pull gain upward during silence.
+      if (instantInputLufs < LOUDNESS_SILENCE_GATE_LUFS) {
+        return adaptiveState.appliedGain;
+      }
+
+      // 400ms BS.1770 momentary block smooths out single drum hits / syllables.
+      adaptiveState.blockEnergies.push(inputEnergy);
+      if (adaptiveState.blockEnergies.length > LOUDNESS_MOMENTARY_BLOCKS) {
+        adaptiveState.blockEnergies.shift();
+      }
+      let blockSum = 0;
+      for (let i = 0; i < adaptiveState.blockEnergies.length; i += 1) {
+        blockSum += adaptiveState.blockEnergies[i];
+      }
+      const momentaryEnergy = blockSum / adaptiveState.blockEnergies.length;
+      const momentaryInputLufs = -0.691 + 10 * Math.log10(momentaryEnergy);
+
+      // BS.1770 relative gate (-10 LU): once we have a short baseline, quiet
+      // verses / vocal gaps / fade-outs do not drag the track estimate down.
+      if (adaptiveState.gatedWeightMs >= 600) {
+        const currentAvgLufs =
+          -0.691 +
+          10 *
+            Math.log10(
+              Math.max(
+                1e-10,
+                adaptiveState.gatedEnergySum / adaptiveState.gatedWeightMs
+              )
+            );
+        if (momentaryInputLufs < currentAvgLufs - LOUDNESS_RELATIVE_GATE_LU) {
+          return adaptiveState.appliedGain;
+        }
+      }
+
+      adaptiveState.activeMs += deltaMs;
+
+      // Cumulative energy-domain integration (up to 45s) estimates song-wide
+      // loudness rather than riding 1-2s verse/chorus dynamics.
+      if (adaptiveState.gatedWeightMs >= LOUDNESS_MAX_INTEGRATION_MS) {
+        const keep =
+          (LOUDNESS_MAX_INTEGRATION_MS - deltaMs) / LOUDNESS_MAX_INTEGRATION_MS;
+        adaptiveState.gatedEnergySum =
+          adaptiveState.gatedEnergySum * keep + momentaryEnergy * deltaMs;
+        adaptiveState.gatedWeightMs = LOUDNESS_MAX_INTEGRATION_MS;
+      } else {
+        adaptiveState.gatedEnergySum += momentaryEnergy * deltaMs;
+        adaptiveState.gatedWeightMs += deltaMs;
+      }
+
+      // Monotonic peak ceiling: never decays back upward mid-song, eliminating
+      // peak-duck / release pumping on drum transients.
+      if (inputPeak > adaptiveState.trackMaxInputPeak) {
+        adaptiveState.trackMaxInputPeak = inputPeak;
+      }
+
+      const integratedInputLufs =
+        -0.691 +
+        10 *
+          Math.log10(
+            Math.max(
+              1e-10,
+              adaptiveState.gatedEnergySum / adaptiveState.gatedWeightMs
+            )
+          );
+
+      const lufsTargetGain = clamp(
+        10 ** ((LOUDNESS_TARGET_LUFS - integratedInputLufs) / 20),
+        LOUDNESS_MIN_GAIN,
+        LOUDNESS_MAX_GAIN
+      );
+      const peakSafeGain =
+        adaptiveState.trackMaxInputPeak > 0.02
+          ? LOUDNESS_PEAK_CEILING /
+            Math.max(adaptiveState.trackMaxInputPeak * effectPreamp, 1e-4)
+          : LOUDNESS_MAX_GAIN;
+
+      const targetGain = clamp(
+        Math.min(lufsTargetGain, peakSafeGain),
+        LOUDNESS_MIN_GAIN,
+        LOUDNESS_MAX_GAIN
+      );
+
+      const currentGain = Math.max(0.05, adaptiveState.appliedGain);
+      const deltaDb = 20 * Math.log10(targetGain / currentGain);
+      const settled = adaptiveState.activeMs >= LOUDNESS_SETTLE_MS;
+
+      // Wait briefly (~200ms) before first boost so a quiet opening frame never
+      // causes an overshoot, while still allowing immediate attenuation if loud.
+      if (deltaDb > 0 && adaptiveState.activeMs < 200) {
+        return adaptiveState.appliedGain;
+      }
+
+      // Post-settle hysteresis deadband: hold rock-steady through normal
+      // verse/chorus fluctuations so volume never pumps mid-song.
+      const peakExceeded = currentGain > peakSafeGain * 1.04;
+      if (settled && !peakExceeded && Math.abs(deltaDb) < LOUDNESS_DEADBAND_DB) {
+        if (adaptiveState.trackKey) {
+          rememberLearnedGain(adaptiveState.trackKey, adaptiveState.appliedGain);
+        }
+        return adaptiveState.appliedGain;
+      }
+
+      // Strictly rate-limited dB glide: smooth initial capture (~2-3s), then
+      // imperceptibly gentle calibration if a song truly changes long-term level.
+      const maxDownDbPerSec = settled ? (peakExceeded ? 4.0 : 1.2) : 8.5;
+      const maxUpDbPerSec = settled ? 0.35 : 5.5;
+      const stepCapDb =
+        ((deltaDb < 0 ? maxDownDbPerSec : maxUpDbPerSec) * deltaMs) / 1000;
+      const appliedDeltaDb =
+        deltaDb < 0
+          ? Math.max(deltaDb, -stepCapDb)
+          : Math.min(deltaDb, stepCapDb);
+      const nextGain = clamp(
+        currentGain * 10 ** (appliedDeltaDb / 20),
+        LOUDNESS_MIN_GAIN,
+        LOUDNESS_MAX_GAIN
+      );
+
+      if (Math.abs(nextGain - currentGain) > 0.0025) {
+        adaptiveState.appliedGain = nextGain;
+        const rampSec = settled ? 0.24 : 0.095;
+        setGainParam(record, nextGain, rampSec, false);
+      }
+
+      if (adaptiveState.activeMs >= LOUDNESS_SETTLE_MS && adaptiveState.trackKey) {
+        rememberLearnedGain(adaptiveState.trackKey, adaptiveState.appliedGain);
+      }
+      return adaptiveState.appliedGain;
+    };
+
+    const ensureLoudnessLevelerRunning = () => {
+      if (
+        !loudnessNormalizationEnabled ||
+        currentMode !== 'html5-media' ||
+        adaptiveState.mode !== 'adaptive'
+      ) {
+        stopLoudnessLeveler();
+        return;
+      }
+      if (loudnessTimer !== null) return;
+      const schedule = $window.setInterval || setInterval;
+      if (typeof schedule !== 'function') return;
+      loudnessTimer = schedule(() => {
+        stepAdaptiveLoudness();
+      }, LOUDNESS_POLL_INTERVAL_MS);
+    };
+
+    const applyTrackGain = (record, howl, options = {}) => {
+      if (!record || !record.gain || !record.gain.gain) {
+        return false;
+      }
+      if (
+        options.syncEnabledFromHowl !== false &&
+        howl &&
+        typeof howl._listen1NormalizationEnabled === 'boolean'
+      ) {
+        loudnessNormalizationEnabled = howl._listen1NormalizationEnabled;
+      }
+      const node = options.node || currentNode;
+      const isNewTrack = options.isNewTrack === true;
+      const isNewRecord = options.isNewRecord === true;
+      const plan = computeTrackNormalizationPlan(howl, node);
+      const sameTrackUpgradeToStatic =
+        !isNewTrack &&
+        adaptiveState.trackKey === plan.trackKey &&
+        adaptiveState.mode === 'adaptive' &&
+        plan.mode === 'offline-static';
+
+      if (
+        isNewTrack ||
+        adaptiveState.trackKey !== plan.trackKey ||
+        adaptiveState.mode !== plan.mode ||
+        Math.abs(adaptiveState.baseGain - plan.baseGain) > 0.001
+      ) {
+        adaptiveState = {
+          trackKey: plan.trackKey,
+          mode: plan.mode,
+          appliedGain: plan.initialGain,
+          prevAppliedGain: plan.initialGain,
+          baseGain: plan.baseGain,
+          blockEnergies: [],
+          gatedEnergySum: 0,
+          gatedWeightMs: 0,
+          trackMaxInputPeak: 0,
+          activeMs: 0,
+          lastMeasuredLufs: null,
+          lastTickAt: 0,
+        };
+      }
+
+      const immediate = isNewRecord && Math.abs(adaptiveState.appliedGain - 1) > 0.001;
+      const rampSeconds = sameTrackUpgradeToStatic ? 0.35 : 0.018;
+      const applied = setGainParam(
+        record,
+        adaptiveState.appliedGain,
+        rampSeconds,
+        immediate
+      );
+      ensureLoudnessLevelerRunning();
+      return applied;
+    };
+
+    const setLoudnessNormalizationEnabled = (enabled) => {
+      loudnessNormalizationEnabled = enabled === true;
+      if (currentHowl) {
+        currentHowl._listen1NormalizationEnabled = loudnessNormalizationEnabled;
+      }
+      if (!loudnessNormalizationEnabled) {
+        stopLoudnessLeveler();
+      }
+      const record = currentNode && mediaSourceRecords.get(currentNode);
+      if (record && record.outputConnected && currentHowl) {
+        applyTrackGain(record, currentHowl, {
+          node: currentNode,
+          isNewTrack: true,
+          syncEnabledFromHowl: false,
+        });
+      }
+      return loudnessNormalizationEnabled;
     };
 
     const effectParam = (param, value, context) => {
@@ -683,7 +1189,11 @@
         currentTap &&
         analyserContext === context
       ) {
-        applyTrackGain(mediaSourceRecords.get(node), howl);
+        applyTrackGain(mediaSourceRecords.get(node), howl, {
+          node,
+          isNewTrack: false,
+          isNewRecord: false,
+        });
         requestOwnedContextResume('existing-html5-output');
         return true;
       }
@@ -691,7 +1201,9 @@
       disconnectAnalyserTap();
       try {
         let record = mediaSourceRecords.get(node);
+        let isNewRecord = false;
         if (!record) {
+          isNewRecord = true;
           if (typeof context.createGain !== 'function') {
             recordOutputFailure(
               'create-track-gain',
@@ -756,7 +1268,7 @@
           );
           return false;
         }
-        applyTrackGain(record, howl);
+        const isNewTrack = currentHowl !== howl || currentNode !== node;
         record.effectOutput.connect(nextAnalyser);
         const connected = markConnected(
           howl,
@@ -764,6 +1276,11 @@
           record.effectOutput,
           'html5-media'
         );
+        applyTrackGain(record, howl, {
+          node,
+          isNewTrack,
+          isNewRecord,
+        });
         if (outputRecoveryNode !== node) {
           outputRecoveryNode = node;
           outputRecoveryAttempts = 0;
@@ -1203,6 +1720,14 @@
         ownsMediaElementOutput: Boolean(outputRecoveryNode),
       },
       effects: { ...effectState },
+      loudness: {
+        enabled: loudnessNormalizationEnabled,
+        mode: adaptiveState.mode,
+        appliedGain: adaptiveState.appliedGain,
+        baseGain: adaptiveState.baseGain,
+        shortTermInputLufs: adaptiveState.shortTermInputLufs,
+        lastMeasuredLufs: adaptiveState.lastMeasuredLufs,
+      },
       peak: Math.max(...bars),
       beatCount,
       ...metrics,
@@ -1213,9 +1738,19 @@
       debug,
       ensureOutput,
       getEffectState: () => ({ ...effectState }),
+      getLoudnessState: () => ({
+        enabled: loudnessNormalizationEnabled,
+        mode: adaptiveState.mode,
+        appliedGain: adaptiveState.appliedGain,
+        baseGain: adaptiveState.baseGain,
+        shortTermInputLufs: adaptiveState.shortTermInputLufs,
+        lastMeasuredLufs: adaptiveState.lastMeasuredLufs,
+      }),
       prepareHowl,
       sample,
       setEffectPreset,
+      setLoudnessNormalizationEnabled,
+      stepAdaptiveLoudness,
     };
   };
 
@@ -1274,6 +1809,7 @@
           mint: '#5dd6c7',
         };
         const gradientCache = new Map();
+        const peakCaps = new Float32Array(BAR_COUNT);
 
         canvas.className = 'audio-visualizer-canvas';
         canvas.setAttribute('aria-hidden', 'true');
@@ -1397,139 +1933,379 @@
 
         const drawLinearFrame = () => {
           const activity = latestFrame.level;
-          const baseline = cssHeight * 0.75;
+          const isReduced = budget().reduced;
+          const baseline = cssHeight * 0.76;
           const barWidth = Math.max(
-            2,
-            Math.min(6, cssWidth / (BAR_COUNT * 1.72))
+            2.2,
+            Math.min(5.5, cssWidth / (BAR_COUNT * 1.85))
           );
           const gap = Math.max(
-            1.2,
+            1.4,
             (cssWidth - barWidth * BAR_COUNT) / (BAR_COUNT - 1)
           );
           const visualWidth = barWidth * BAR_COUNT + gap * (BAR_COUNT - 1);
           const startX = Math.max(0, (cssWidth - visualWidth) / 2);
           const topPoints = [];
+          const hasSignal = activity > MIN_ACTIVE_LEVEL;
 
-          context.save();
-          context.globalAlpha = 0.78 + activity * 0.22;
-          context.fillStyle = visualizerGradient(0.66);
-          context.shadowColor = `rgba(${palette.accent}, 0.48)`;
-          context.shadowBlur = 13;
+          if (!hasSignal) {
+            peakCaps.fill(0);
+          }
+
+          // Smooth tapered horizon hairline that fades gently at both ends
+          const horizonGradient = context.createLinearGradient(0, 0, cssWidth, 0);
+          horizonGradient.addColorStop(0, `rgba(${palette.accent}, 0)`);
+          horizonGradient.addColorStop(
+            0.18,
+            `rgba(${palette.accent}, ${hasSignal ? 0.34 : 0.22})`
+          );
+          horizonGradient.addColorStop(
+            0.5,
+            rgbaFromHex(palette.mint, hasSignal ? 0.44 : 0.26)
+          );
+          horizonGradient.addColorStop(
+            0.82,
+            `rgba(${palette.accent}, ${hasSignal ? 0.34 : 0.22})`
+          );
+          horizonGradient.addColorStop(1, `rgba(${palette.accent}, 0)`);
+
+          if (!hasSignal) {
+            // Minimal, poised architectural rest baseline when paused/silent
+            context.save();
+            context.fillStyle = horizonGradient;
+            context.fillRect(0, baseline, cssWidth, 1.25);
+
+            for (let index = 0; index < BAR_COUNT; index += 1) {
+              const centerBias =
+                1 - Math.abs((index / (BAR_COUNT - 1)) * 2 - 1);
+              const tickHeight = 2 + centerBias * 3.5;
+              const x = startX + index * (barWidth + gap);
+              context.globalAlpha = 0.1 + centerBias * 0.18;
+              context.fillStyle = visualizerGradient(0.55);
+              roundedRect(
+                x,
+                baseline - tickHeight - 1,
+                barWidth,
+                tickHeight,
+                barWidth / 2
+              );
+            }
+            context.restore();
+            return;
+          }
 
           for (let index = 0; index < BAR_COUNT; index += 1) {
             const level = latestFrame.bars[index];
-            const height = Math.max(3, level * cssHeight * 0.82);
+            peakCaps[index] = Math.max(
+              level,
+              Math.max(0, peakCaps[index] - 0.0085)
+            );
+            const height = Math.max(2.5, level * cssHeight * 0.72);
             const x = startX + index * (barWidth + gap);
             const y = baseline - height;
-            roundedRect(x, y, barWidth, height, barWidth / 2);
-            topPoints.push([x + barWidth / 2, y]);
+            topPoints.push([x + barWidth / 2, y, x, height, level]);
           }
-          context.restore();
 
-          context.save();
-          context.globalAlpha = 0.11 + activity * 0.15;
-          context.fillStyle = visualizerGradient(0.36);
-          for (let index = 0; index < BAR_COUNT; index += 1) {
-            const reflection = Math.max(
-              1.5,
-              latestFrame.bars[index] * cssHeight * 0.14
-            );
-            const x = startX + index * (barWidth + gap);
-            roundedRect(x, baseline + 4, barWidth, reflection, barWidth / 2);
-          }
-          context.restore();
-
-          if (activity > MIN_ACTIVE_LEVEL && topPoints.length > 1) {
+          // Layer 1: Soft luminous harmonic area wash beneath the crest curve
+          if (topPoints.length > 2) {
             context.save();
             context.beginPath();
-            topPoints.forEach(([x, y], index) => {
-              if (index === 0) {
-                context.moveTo(x, y);
-              } else {
-                context.lineTo(x, y);
-              }
-            });
-            context.strokeStyle = rgbaFromHex(palette.mint, 0.5);
-            context.lineWidth = 1.15;
-            context.shadowColor = rgbaFromHex(palette.mint, 0.42);
-            context.shadowBlur = 9;
+            context.moveTo(topPoints[0][0], baseline);
+            context.lineTo(topPoints[0][0], topPoints[0][1]);
+            for (let index = 1; index < topPoints.length; index += 1) {
+              const [prevX, prevY] = topPoints[index - 1];
+              const [currX, currY] = topPoints[index];
+              const midX = (prevX + currX) / 2;
+              const midY = (prevY + currY) / 2;
+              context.quadraticCurveTo(prevX, prevY, midX, midY);
+            }
+            const lastPoint = topPoints[topPoints.length - 1];
+            context.lineTo(lastPoint[0], lastPoint[1]);
+            context.lineTo(lastPoint[0], baseline);
+            context.closePath();
+
+            const washGradient = context.createLinearGradient(
+              0,
+              baseline - cssHeight * 0.72,
+              0,
+              baseline
+            );
+            washGradient.addColorStop(
+              0,
+              rgbaFromHex(palette.mint, 0.18 + activity * 0.12)
+            );
+            washGradient.addColorStop(
+              0.55,
+              `rgba(${palette.accent}, ${0.09 + activity * 0.08})`
+            );
+            washGradient.addColorStop(1, `rgba(${palette.accent}, 0)`);
+            context.fillStyle = washGradient;
+            context.fill();
+            context.restore();
+          }
+
+          // Layer 2: Luminous tapered capsule spectrum bars
+          context.save();
+          context.fillStyle = visualizerGradient(0.82);
+          if (!isReduced) {
+            context.shadowColor = `rgba(${palette.accent}, 0.42)`;
+            context.shadowBlur = 10;
+          }
+          for (let index = 0; index < BAR_COUNT; index += 1) {
+            const [, y, x, height, level] = topPoints[index];
+            context.globalAlpha = 0.45 + Math.min(1, level * 1.15) * 0.55;
+            roundedRect(x, y, barWidth, height, barWidth / 2);
+          }
+          context.restore();
+
+          // Layer 3: Floating peak-hold glints driven purely by real audio peaks
+          context.save();
+          for (let index = 0; index < BAR_COUNT; index += 1) {
+            const peak = peakCaps[index];
+            if (peak > 0.06) {
+              const peakHeight = peak * cssHeight * 0.72;
+              const x = startX + index * (barWidth + gap);
+              const capY = Math.max(2, baseline - peakHeight - 4.5);
+              context.globalAlpha = clamp(0.28 + peak * 0.65, 0, 0.92);
+              context.fillStyle = rgbaFromHex(palette.mint, 0.95);
+              roundedRect(x, capY, barWidth, 2.2, 1.1);
+            }
+          }
+          context.restore();
+
+          // Layer 4: Delicate mirror reflection
+          context.save();
+          context.fillStyle = visualizerGradient(0.32);
+          for (let index = 0; index < BAR_COUNT; index += 1) {
+            const level = latestFrame.bars[index];
+            if (level > 0.02) {
+              const reflection = Math.max(1.5, level * cssHeight * 0.16);
+              const x = startX + index * (barWidth + gap);
+              context.globalAlpha = 0.08 + level * 0.18;
+              roundedRect(x, baseline + 3.5, barWidth, reflection, barWidth / 2);
+            }
+          }
+          context.restore();
+
+          // Layer 5: Fluid Bezier crest ribbon
+          if (topPoints.length > 2) {
+            context.save();
+            context.beginPath();
+            context.moveTo(topPoints[0][0], topPoints[0][1]);
+            for (let index = 1; index < topPoints.length; index += 1) {
+              const [prevX, prevY] = topPoints[index - 1];
+              const [currX, currY] = topPoints[index];
+              const midX = (prevX + currX) / 2;
+              const midY = (prevY + currY) / 2;
+              context.quadraticCurveTo(prevX, prevY, midX, midY);
+            }
+            const lastPoint = topPoints[topPoints.length - 1];
+            context.lineTo(lastPoint[0], lastPoint[1]);
+            context.strokeStyle = rgbaFromHex(palette.mint, 0.68);
+            context.lineWidth = 1.35;
+            if (!isReduced) {
+              context.shadowColor = rgbaFromHex(palette.mint, 0.5);
+              context.shadowBlur = 9;
+            }
             context.stroke();
             context.restore();
           }
 
-          context.fillStyle = `rgba(${palette.accent}, 0.2)`;
+          context.fillStyle = horizonGradient;
           context.fillRect(0, baseline, cssWidth, 1.25);
         };
 
         const drawRadialFrame = () => {
           const activity = latestFrame.level;
+          const isReduced = budget().reduced;
+          const hasSignal = activity > MIN_ACTIVE_LEVEL;
           const centerX = cssWidth / 2;
           const centerY = cssHeight / 2;
           const minimumDimension = Math.min(cssWidth, cssHeight);
-          const radius = minimumDimension * 0.399;
+          const radius = minimumDimension * 0.365;
           const progressAngle =
             -Math.PI / 2 + Math.PI * 2 * clamp(progress / 100);
 
           context.save();
           context.translate(centerX, centerY);
 
-          context.strokeStyle = `rgba(${palette.accent}, 0.34)`;
-          context.lineWidth = Math.max(1.8, minimumDimension / 155);
-          context.beginPath();
-          context.arc(0, 0, radius - 4, 0, Math.PI * 2);
-          context.stroke();
+          // Soft ambient pulse halo around the circular cover when active
+          if (hasSignal) {
+            const haloRadius = Math.min(
+              minimumDimension * 0.495,
+              radius + 14 + latestFrame.bass * 10 + latestFrame.beat * 5
+            );
+            const haloGradient = context.createRadialGradient(
+              0,
+              0,
+              radius - 6,
+              0,
+              0,
+              haloRadius
+            );
+            haloGradient.addColorStop(0, `rgba(${palette.accent}, 0)`);
+            haloGradient.addColorStop(
+              0.42,
+              `rgba(${palette.accent}, ${0.09 + latestFrame.bass * 0.14})`
+            );
+            haloGradient.addColorStop(
+              0.75,
+              rgbaFromHex(palette.mint, 0.04 + latestFrame.mid * 0.08)
+            );
+            haloGradient.addColorStop(1, `rgba(${palette.accent}, 0)`);
+            context.fillStyle = haloGradient;
+            context.beginPath();
+            context.arc(0, 0, haloRadius, 0, Math.PI * 2);
+            context.fill();
+          }
 
+          // Subtle recessed orbital track
           context.strokeStyle = `rgba(${palette.accent}, 0.22)`;
-          context.lineWidth = Math.max(6, minimumDimension / 39);
-          context.lineCap = 'round';
-          context.shadowColor = `rgba(${palette.accent}, 0.58)`;
-          context.shadowBlur = 14;
+          context.lineWidth = Math.max(1.5, minimumDimension / 180);
           context.beginPath();
-          context.arc(0, 0, radius - 2, -Math.PI / 2, progressAngle);
+          context.arc(0, 0, radius - 3, 0, Math.PI * 2);
           context.stroke();
 
-          context.strokeStyle = visualizerGradient(0.66);
-          context.lineWidth = Math.max(3.4, minimumDimension / 68);
-          context.lineCap = 'round';
-          context.shadowColor = `rgba(${palette.accent}, 0.72)`;
-          context.shadowBlur = 15;
-          context.beginPath();
-          context.arc(0, 0, radius - 2, -Math.PI / 2, progressAngle);
-          context.stroke();
+          // Soft under-glow on progress arc
+          if (progress > 0.2) {
+            context.save();
+            context.strokeStyle = `rgba(${palette.accent}, 0.24)`;
+            context.lineWidth = Math.max(5.5, minimumDimension / 44);
+            context.lineCap = 'round';
+            if (!isReduced) {
+              context.shadowColor = `rgba(${palette.accent}, 0.52)`;
+              context.shadowBlur = 14;
+            }
+            context.beginPath();
+            context.arc(0, 0, radius - 2, -Math.PI / 2, progressAngle);
+            context.stroke();
 
+            // Crisp luminous progress arc
+            context.strokeStyle = visualizerGradient(0.86);
+            context.lineWidth = Math.max(2.8, minimumDimension / 84);
+            context.lineCap = 'round';
+            if (!isReduced) {
+              context.shadowColor = rgbaFromHex(palette.mint, 0.56);
+              context.shadowBlur = 11;
+            }
+            context.beginPath();
+            context.arc(0, 0, radius - 2, -Math.PI / 2, progressAngle);
+            context.stroke();
+            context.restore();
+          }
+
+          // Specular progress bead
           const dotX = Math.cos(progressAngle) * (radius - 2);
           const dotY = Math.sin(progressAngle) * (radius - 2);
-          context.fillStyle = '#f6fbff';
-          context.shadowColor = rgbaFromHex(palette.mint, 0.9);
-          context.shadowBlur = 13;
+          context.save();
+          context.fillStyle = `rgba(${palette.accent}, 0.28)`;
           context.beginPath();
-          context.arc(dotX, dotY, 3.8 + latestFrame.beat * 2.2, 0, Math.PI * 2);
+          context.arc(dotX, dotY, 6.2 + latestFrame.beat * 2.4, 0, Math.PI * 2);
           context.fill();
+          context.fillStyle = '#ffffff';
+          if (!isReduced) {
+            context.shadowColor = rgbaFromHex(palette.mint, 0.88);
+            context.shadowBlur = 10;
+          }
+          context.beginPath();
+          context.arc(dotX, dotY, 3.3 + latestFrame.beat * 1.4, 0, Math.PI * 2);
+          context.fill();
+          context.restore();
 
-          context.globalAlpha = 0.74 + activity * 0.26;
-          context.strokeStyle = visualizerGradient(0.64);
-          context.lineWidth = Math.max(1.2, minimumDimension / 210);
-          context.shadowColor = rgbaFromHex(palette.mint, 0.42);
-          context.shadowBlur = 7;
+          const innerRadius = radius + 6;
+          const maxRayReach = Math.max(8, minimumDimension * 0.488 - innerRadius);
+          if (!hasSignal) {
+            // Precision rest dial ticks when paused/silent
+            context.save();
+            context.strokeStyle = `rgba(${palette.accent}, 0.26)`;
+            context.lineWidth = 1.25;
+            context.lineCap = 'round';
+            for (let index = 0; index < BAR_COUNT; index += 1) {
+              const angle = (index / BAR_COUNT) * Math.PI * 2 - Math.PI / 2;
+              const tickLength = index % 4 === 0 ? 4.5 : 2.2;
+              context.beginPath();
+              context.moveTo(
+                Math.cos(angle) * innerRadius,
+                Math.sin(angle) * innerRadius
+              );
+              context.lineTo(
+                Math.cos(angle) * (innerRadius + tickLength),
+                Math.sin(angle) * (innerRadius + tickLength)
+              );
+              context.stroke();
+            }
+            context.restore();
+            context.restore();
+            return;
+          }
+
+          // Active closed Bezier frequency aura + rounded radial rays
+          const radialTips = [];
           for (let index = 0; index < BAR_COUNT; index += 1) {
             const mirroredIndex =
               index < BAR_COUNT / 2 ? index * 2 : (BAR_COUNT - 1 - index) * 2;
             const level = latestFrame.bars[mirroredIndex];
             const angle = (index / BAR_COUNT) * Math.PI * 2 - Math.PI / 2;
-            const innerRadius = radius + 7;
-            const length =
-              3 + level * minimumDimension * 0.14 + latestFrame.beat * 1.8;
-            context.beginPath();
-            context.moveTo(
+            const length = Math.min(
+              maxRayReach,
+              2.2 + level * maxRayReach * 0.88 + latestFrame.beat * 1.6
+            );
+            const tipRadius = innerRadius + length;
+            radialTips.push([
+              Math.cos(angle) * tipRadius,
+              Math.sin(angle) * tipRadius,
               Math.cos(angle) * innerRadius,
-              Math.sin(angle) * innerRadius
-            );
-            context.lineTo(
-              Math.cos(angle) * (innerRadius + length),
-              Math.sin(angle) * (innerRadius + length)
-            );
+              Math.sin(angle) * innerRadius,
+              level,
+            ]);
+          }
+
+          // Smooth organic contour connecting radial frequency peaks
+          context.save();
+          context.beginPath();
+          for (let index = 0; index < radialTips.length; index += 1) {
+            const curr = radialTips[index];
+            const next = radialTips[(index + 1) % radialTips.length];
+            const midX = (curr[0] + next[0]) / 2;
+            const midY = (curr[1] + next[1]) / 2;
+            if (index === 0) {
+              const prev = radialTips[radialTips.length - 1];
+              context.moveTo((prev[0] + curr[0]) / 2, (prev[1] + curr[1]) / 2);
+            }
+            context.quadraticCurveTo(curr[0], curr[1], midX, midY);
+          }
+          context.closePath();
+          context.strokeStyle = rgbaFromHex(
+            palette.mint,
+            0.28 + activity * 0.34
+          );
+          context.lineWidth = 1.25;
+          if (!isReduced) {
+            context.shadowColor = rgbaFromHex(palette.mint, 0.44);
+            context.shadowBlur = 8;
+          }
+          context.stroke();
+          context.restore();
+
+          // Crisp radial capsule rays
+          context.save();
+          context.strokeStyle = visualizerGradient(0.84);
+          context.lineWidth = Math.max(1.5, minimumDimension / 185);
+          context.lineCap = 'round';
+          if (!isReduced) {
+            context.shadowColor = `rgba(${palette.accent}, 0.42)`;
+            context.shadowBlur = 6;
+          }
+          for (let index = 0; index < radialTips.length; index += 1) {
+            const [tipX, tipY, baseX, baseY, level] = radialTips[index];
+            context.globalAlpha = 0.34 + Math.min(1, level * 1.2) * 0.66;
+            context.beginPath();
+            context.moveTo(baseX, baseY);
+            context.lineTo(tipX, tipY);
             context.stroke();
           }
+          context.restore();
+
           context.restore();
         };
 

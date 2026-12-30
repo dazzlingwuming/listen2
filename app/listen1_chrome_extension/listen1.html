@@ -4608,6 +4608,200 @@
                       >
                         <div class="topbar-spacer"></div>
                         <section
+                          class="annual-recap-page"
+                          ng-if="!isChrome"
+                          ng-show="current_tag==7 && is_window_hidden==1"
+                        >
+                          <div class="annual-recap-aurora"></div>
+                          <header class="annual-recap-hero">
+                            <div>
+                              <span class="annual-recap-kicker"
+                                >LISTEN2 · {{annualListening.year}}</span
+                              >
+                              <h1>{{_ANNUAL_RECAP}}</h1>
+                              <p>{{_ANNUAL_RECAP_SUBTITLE}}</p>
+                            </div>
+                            <div class="annual-recap-actions">
+                              <label>
+                                <input
+                                  type="checkbox"
+                                  ng-model="annualListening.enabled"
+                                  ng-change="updateListeningHistoryEnabled()"
+                                />
+                                {{_LISTENING_HISTORY_ENABLED}}
+                              </label>
+                              <button
+                                type="button"
+                                ng-click="refreshAnnualListeningSummary()"
+                              >
+                                刷新统计
+                              </button>
+                              <button
+                                type="button"
+                                ng-click="exportListeningHistory()"
+                              >
+                                {{_EXPORT_LISTENING_HISTORY}}
+                              </button>
+                              <button
+                                type="button"
+                                class="danger"
+                                ng-click="clearListeningHistory()"
+                              >
+                                {{_CLEAR_LISTENING_HISTORY}}
+                              </button>
+                            </div>
+                          </header>
+                          <div
+                            class="annual-recap-loading"
+                            ng-if="annualListening.loading"
+                          >
+                            {{_LOADING}}
+                          </div>
+                          <div
+                            class="annual-recap-empty"
+                            ng-if="!annualListening.loading && (!annualListening.summary || (!annualListening.summary.totalPlayedSeconds && !annualListening.summary.playCount))"
+                          >
+                            <h2>{{_ANNUAL_RECAP_EMPTY_TITLE}}</h2>
+                            <p>{{_ANNUAL_RECAP_EMPTY_DESCRIPTION}}</p>
+                          </div>
+                          <div
+                            class="annual-recap-content"
+                            ng-if="annualListening.summary && (annualListening.summary.totalPlayedSeconds || annualListening.summary.playCount)"
+                          >
+                            <div class="annual-recap-metrics">
+                              <article>
+                                <strong
+                                  >{{formatListeningTime(annualListening.summary.totalPlayedSeconds)}}</strong
+                                ><span>{{_TOTAL_LISTENING_TIME}}</span>
+                              </article>
+                              <article>
+                                <strong
+                                  >{{annualListening.summary.playCount}}</strong
+                                ><span>{{_QUALIFIED_PLAYS}}</span>
+                              </article>
+                              <article>
+                                <strong
+                                  >{{annualListening.summary.uniqueTracks}}</strong
+                                ><span>{{_UNIQUE_TRACKS}}</span>
+                              </article>
+                              <article>
+                                <strong
+                                  >{{annualListening.summary.uniqueArtists}}</strong
+                                ><span>{{_UNIQUE_ARTISTS}}</span>
+                              </article>
+                            </div>
+                            <div class="annual-recap-grid">
+                              <section class="annual-recap-card top-tracks">
+                                <div class="annual-recap-card-head">
+                                  <h2>{{_TOP_TRACKS}}</h2>
+                                  <div
+                                    class="annual-recap-sort"
+                                    role="group"
+                                    aria-label="排序方式"
+                                  >
+                                    <button
+                                      type="button"
+                                      ng-class="{active: annualListening.sortBy !== 'duration'}"
+                                      ng-click="setAnnualListeningSort('plays')"
+                                    >
+                                      按次数
+                                    </button>
+                                    <button
+                                      type="button"
+                                      ng-class="{active: annualListening.sortBy === 'duration'}"
+                                      ng-click="setAnnualListeningSort('duration')"
+                                    >
+                                      按时长
+                                    </button>
+                                  </div>
+                                </div>
+                                <ol>
+                                  <li
+                                    ng-repeat="track in annualDisplayedTracks() track by (track.source + ':' + track.id)"
+                                    class="annual-track-row"
+                                    ng-click="playAnnualRecapTrack(track)"
+                                    title="点击播放"
+                                  >
+                                    <span
+                                      class="rank"
+                                      ng-class="{'is-gold': $index === 0, 'is-silver': $index === 1, 'is-bronze': $index === 2}"
+                                      >{{$index + 1}}</span
+                                    ><img
+                                      ng-if="track.imgUrl"
+                                      ng-src="{{track.imgUrl}}"
+                                      alt=""
+                                    />
+                                    <span class="song"
+                                      ><strong>{{track.title || track.id}}</strong
+                                      ><small>{{track.artist}}</small></span
+                                    >
+                                    <span class="plays"
+                                      ><span ng-if="track.playCount > 0">{{track.playCount}} × · </span>{{formatListeningTime(track.playedSeconds)}}</span
+                                    >
+                                  </li>
+                                </ol>
+                              </section>
+                              <div class="annual-recap-side-stack">
+                                <section class="annual-recap-card">
+                                  <h2>{{_MONTHLY_LISTENING}}</h2>
+                                  <div class="annual-month-bars">
+                                    <div
+                                      ng-repeat="month in annualListening.summary.months track by month.month"
+                                      title="{{month.month}} · {{formatListeningTime(month.playedSeconds)}}"
+                                    >
+                                      <i
+                                        ng-style="{height: annualMonthBarHeight(month.playedSeconds)}"
+                                      ></i>
+                                      <span>{{month.month.slice(5)}}</span>
+                                    </div>
+                                  </div>
+                                </section>
+                                <section
+                                  class="annual-recap-card"
+                                  ng-if="annualListening.summary.hours && annualListening.summary.hours.length === 24"
+                                >
+                                  <div class="annual-recap-card-head">
+                                    <h2>24 小时听歌时段</h2>
+                                    <span
+                                      class="annual-recap-peak-pill"
+                                      ng-if="annualListening.summary.mostActiveHour"
+                                      >高峰 {{annualListening.summary.mostActiveHour.hour}}:00</span
+                                    >
+                                  </div>
+                                  <div class="annual-hour-bars">
+                                    <div
+                                      ng-repeat="sec in annualListening.summary.hours track by $index"
+                                      title="{{$index}}:00 · {{formatListeningTime(sec)}}"
+                                    >
+                                      <i
+                                        ng-style="{height: annualHourBarHeight(sec)}"
+                                      ></i>
+                                      <span ng-if="$index % 4 === 0">{{$index}}h</span>
+                                    </div>
+                                  </div>
+                                </section>
+                                <section class="annual-recap-card">
+                                  <h2>{{_TOP_ARTISTS}}</h2>
+                                  <ol class="artist-list">
+                                    <li
+                                      ng-repeat="artist in annualDisplayedArtists() track by artist.artist"
+                                    >
+                                      <span
+                                        class="rank"
+                                        ng-class="{'is-gold': $index === 0, 'is-silver': $index === 1, 'is-bronze': $index === 2}"
+                                        >{{$index + 1}}</span
+                                      ><strong>{{artist.artist}}</strong
+                                      ><span class="plays"
+                                        >{{annualListening.sortBy === 'duration' ? formatListeningTime(artist.playedSeconds) : (artist.playCount > 0 ? (artist.playCount + ' ×') : formatListeningTime(artist.playedSeconds))}}</span
+                                      >
+                                    </li>
+                                  </ol>
+                                </section>
+                              </div>
+                            </div>
+                          </div>
+                        </section>
+                        <section
                           class="bilibili-mobile-search mobile-provider-search"
                           data-mobile-provider-search
                           ng-if="isAndroidTyped() && is_window_hidden==1 && current_tag==3"

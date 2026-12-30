@@ -92,4 +92,49 @@ assert.strictEqual(history.annualSummary(2026).totalPlayedSeconds, 370);
 history.clear();
 assert.strictEqual(history.status().enabled, false);
 assert.strictEqual(history.annualSummary(2026).totalPlayedSeconds, 0);
+
+// Unknown duration, string/millisecond durations, and missing source coalescing.
+history.setEnabled(true);
+assert.strictEqual(qualificationThreshold(0), 45);
+assert.strictEqual(qualificationThreshold("3:40"), 110);
+assert.strictEqual(qualificationThreshold(220000), 110);
+
+const unknownDurationResult = history.ingest({
+  sessionId: "session-unknown-dur",
+  track: {
+    id: "bitrack_v_BV1abc123456-1",
+    source: "",
+    title: "Bili Uncached Song",
+    artist: "Uploader",
+    duration: 0,
+  },
+  cumulativePlayedSeconds: 50,
+  duration: 0,
+  occurredAt: now,
+});
+assert.strictEqual(unknownDurationResult.qualified, true);
+
+// Legacy unknown:<id> entry must merge cleanly into bilibili:<id>.
+const rawState = memory.get("listeningHistoryV1");
+rawState.tracks["unknown:bitrack_v_BV1abc123456-1"] = {
+  id: "bitrack_v_BV1abc123456-1",
+  source: "unknown",
+  title: "Bili Uncached Song",
+  artist: "Uploader",
+  album: "",
+  imgUrl: "",
+  duration: 0,
+  totalPlayedSeconds: 90,
+  playCount: 1,
+  years: { 2026: { playedSeconds: 90, playCount: 1 } },
+};
+memory.set("listeningHistoryV1", rawState);
+
+const mergedSummary = history.annualSummary(2026);
+assert.strictEqual(mergedSummary.uniqueTracks, 1);
+assert.strictEqual(mergedSummary.topTracks[0].source, "bilibili");
+assert.strictEqual(mergedSummary.topTracks[0].playCount, 2);
+assert.strictEqual(mergedSummary.topTracks[0].playedSeconds, 140);
+assert.strictEqual(mergedSummary.topTracksByDuration[0].id, "bitrack_v_BV1abc123456-1");
+assert.strictEqual(mergedSummary.mostActiveHour.hour, 21);
 console.log("listeningHistoryStore tests passed");

@@ -359,6 +359,11 @@ function getAudioCache() {
           ? getBilibiliService().getLegacyAudioVariant(options)
           : getBilibiliService().getAudioVariant(options),
       loudnessAnalyzer,
+      onLoudnessReady: (payload) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("audio-cache:loudness-ready", payload);
+        }
+      },
     });
   }
   return audioCache;

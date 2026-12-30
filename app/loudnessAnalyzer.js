@@ -126,6 +126,128 @@ function parseTopLevelSidxDuration(value) {
   return duration;
 }
 
+function parseIsoBmffMoofDuration(value) {
+  const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value || []);
+  let offset = 0;
+  let movieTimescale = 0;
+  let trackTimescale = 0;
+  let defaultSampleDuration = 0;
+  let totalDurationUnits = 0n;
+  let sawMoof = false;
+
+  const walkBoxes = (start, end, visitor) => {
+    let cursor = start;
+    while (cursor + 8 <= end) {
+      const size32 = bytes.readUInt32BE(cursor);
+      const type = bytes.toString("ascii", cursor + 4, cursor + 8);
+      let headerSize = 8;
+      let boxSize;
+      if (size32 === 1) {
+        if (cursor + 16 > end) return;
+        const extendedSize = bytes.readBigUInt64BE(cursor + 8);
+        if (extendedSize > BigInt(Number.MAX_SAFE_INTEGER)) return;
+        boxSize = Number(extendedSize);
+        headerSize = 16;
+      } else if (size32 === 0) {
+        boxSize = end - cursor;
+      } else {
+        boxSize = size32;
+      }
+      if (boxSize < headerSize || cursor + boxSize > end) return;
+      visitor(type, cursor + headerSize, cursor + boxSize);
+      cursor += boxSize;
+    }
+  };
+
+  walkBoxes(0, bytes.length, (type, contentStart, contentEnd) => {
+    if (type === "moov") {
+      walkBoxes(contentStart, contentEnd, (moovChild, childStart, childEnd) => {
+        if (moovChild === "mvhd" && childStart + 16 <= childEnd) {
+          const version = bytes[childStart];
+          const timescaleOffset = childStart + (version === 1 ? 20 : 12);
+          if (timescaleOffset + 4 <= childEnd) {
+            movieTimescale = bytes.readUInt32BE(timescaleOffset);
+          }
+        } else if (moovChild === "trak") {
+          walkBoxes(childStart, childEnd, (trakChild, tStart, tEnd) => {
+            if (trakChild === "mdia") {
+              walkBoxes(tStart, tEnd, (mdiaChild, mStart, mEnd) => {
+                if (mdiaChild === "mdhd" && mStart + 16 <= mEnd) {
+                  const version = bytes[mStart];
+                  const timescaleOffset = mStart + (version === 1 ? 20 : 12);
+                  if (timescaleOffset + 4 <= mEnd) {
+                    trackTimescale = bytes.readUInt32BE(timescaleOffset);
+                  }
+                }
+              });
+            }
+          });
+        } else if (moovChild === "mvex") {
+          walkBoxes(childStart, childEnd, (mvexChild, vStart, vEnd) => {
+            if (mvexChild === "trex" && vStart + 20 <= vEnd) {
+              defaultSampleDuration = bytes.readUInt32BE(vStart + 12);
+            }
+          });
+        }
+      });
+    } else if (type === "moof") {
+      sawMoof = true;
+      walkBoxes(contentStart, contentEnd, (moofChild, trafStart, trafEnd) => {
+        if (moofChild !== "traf") return;
+        let trafDefaultDuration = defaultSampleDuration;
+        walkBoxes(trafStart, trafEnd, (trafChild, cStart, cEnd) => {
+          if (trafChild === "tfhd" && cStart + 8 <= cEnd) {
+            const flags =
+              (bytes[cStart + 1] << 16) |
+              (bytes[cStart + 2] << 8) |
+              bytes[cStart + 3];
+            let pos = cStart + 8;
+            if (flags & 0x000001) pos += 8;
+            if (flags & 0x000002) pos += 4;
+            if (flags & 0x000008 && pos + 4 <= cEnd) {
+              trafDefaultDuration = bytes.readUInt32BE(pos);
+            }
+          } else if (trafChild === "trun" && cStart + 8 <= cEnd) {
+            const flags =
+              (bytes[cStart + 1] << 16) |
+              (bytes[cStart + 2] << 8) |
+              bytes[cStart + 3];
+            const sampleCount = bytes.readUInt32BE(cStart + 4);
+            let pos = cStart + 8;
+            if (flags & 0x000001) pos += 4;
+            if (flags & 0x000004) pos += 4;
+            const hasDuration = (flags & 0x000100) !== 0;
+            const hasSize = (flags & 0x000200) !== 0;
+            const hasFlags = (flags & 0x000400) !== 0;
+            const hasOffset = (flags & 0x000800) !== 0;
+            const entryBytes =
+              (hasDuration ? 4 : 0) +
+              (hasSize ? 4 : 0) +
+              (hasFlags ? 4 : 0) +
+              (hasOffset ? 4 : 0);
+            if (!hasDuration) {
+              if (trafDefaultDuration > 0 && sampleCount > 0) {
+                totalDurationUnits +=
+                  BigInt(trafDefaultDuration) * BigInt(sampleCount);
+              }
+            } else {
+              for (let idx = 0; idx < sampleCount; idx += 1) {
+                if (pos + entryBytes > cEnd) break;
+                totalDurationUnits += BigInt(bytes.readUInt32BE(pos));
+                pos += entryBytes;
+              }
+            }
+          }
+        });
+      });
+    }
+  });
+
+  const timescale = trackTimescale || movieTimescale;
+  if (!sawMoof || !timescale || totalDurationUnits <= 0n) return null;
+  return Number(totalDurationUnits) / timescale;
+}
+
 class LoudnessAnalyzer {
   constructor({
     BrowserWindow,
@@ -174,6 +296,7 @@ class LoudnessAnalyzer {
     const cacheKey = String(input.cacheKey || "");
     const contentSha256 = String(input.contentSha256 || "");
     const filePath = typeof input.filePath === "string" ? input.filePath : "";
+    const mimeType = typeof input.mimeType === "string" ? input.mimeType : "";
     if (
       !/^[a-f0-9]{64}$/.test(cacheKey) ||
       !/^[a-f0-9]{64}$/.test(contentSha256) ||
@@ -184,7 +307,14 @@ class LoudnessAnalyzer {
       );
     }
     return new Promise((resolve, reject) => {
-      this.queue.push({ cacheKey, contentSha256, filePath, resolve, reject });
+      this.queue.push({
+        cacheKey,
+        contentSha256,
+        filePath,
+        mimeType,
+        resolve,
+        reject,
+      });
       this.schedulePump();
     });
   }
@@ -316,9 +446,13 @@ class LoudnessAnalyzer {
     }
     let metadata;
     try {
+      const normalizedMimeType = String(job.mimeType || "audio/mp4")
+        .split(";", 1)[0]
+        .trim()
+        .toLowerCase();
       metadata = await this.parseAudioMetadata(
         bytes,
-        { mimeType: "audio/mp4", size: bytes.length },
+        { mimeType: normalizedMimeType || "audio/mp4", size: bytes.length },
         { duration: true, skipCovers: true }
       );
     } catch (error) {
@@ -329,10 +463,14 @@ class LoudnessAnalyzer {
     }
     const format = metadata && metadata.format;
     const metadataDuration = Number(format && format.duration);
-    const durationSeconds =
+    const sidxDuration =
       Number.isFinite(metadataDuration) && metadataDuration > 0
         ? metadataDuration
         : parseTopLevelSidxDuration(bytes);
+    const durationSeconds =
+      Number.isFinite(sidxDuration) && sidxDuration > 0
+        ? sidxDuration
+        : parseIsoBmffMoofDuration(bytes);
     if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
       throw analyzerError(
         "invalid-audio-duration",

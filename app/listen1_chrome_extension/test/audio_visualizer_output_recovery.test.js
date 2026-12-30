@@ -533,6 +533,273 @@ async function run() {
     assert.strictEqual(harness.debug().output.failure, null);
   }
 
+  {
+    // Real-time adaptive loudness leveling for uncached loud/quiet tracks.
+    const filename = path.join(__dirname, '..', 'js', 'audio_visualizer.js');
+    const source = fs.readFileSync(filename, 'utf8');
+    let currentAmplitude = 0.72; // Loud -3 dBFS source
+    let currentAppliedGain = 1;
+    let fakeNow = 1000;
+    const intervals = new Map();
+    let nextInterval = 1;
+    class LevelMockNode {
+      connect() {}
+      disconnect() {}
+    }
+    class LevelMockAnalyser extends LevelMockNode {
+      constructor() {
+        super();
+        this.frequencyBinCount = 1024;
+        this.fftSize = 2048;
+      }
+      getByteFrequencyData() {}
+      getByteTimeDomainData() {}
+      getFloatTimeDomainData(target) {
+        const effectiveAmp = currentAmplitude * currentAppliedGain;
+        for (let i = 0; i < target.length; i += 1) {
+          target[i] = effectiveAmp * Math.sin((2 * Math.PI * 997 * i) / 48000);
+        }
+      }
+    }
+    class LevelMockGain extends LevelMockNode {
+      constructor(trackGain) {
+        super();
+        const self = this;
+        this.gain = {
+          value: 1,
+          cancelScheduledValues() {},
+          setValueAtTime(v) {
+            this.value = v;
+            if (trackGain) currentAppliedGain = v;
+          },
+          linearRampToValueAtTime(v) {
+            this.value = v;
+            if (trackGain) currentAppliedGain = v;
+          },
+        };
+        this._isTrackGain = trackGain;
+      }
+    }
+    let gainIndex = 0;
+    class LevelMockContext {
+      constructor() {
+        this.state = 'running';
+        this.currentTime = 0;
+        this.sampleRate = 48000;
+        this.destination = {};
+      }
+      addEventListener() {}
+      createAnalyser() {
+        return new LevelMockAnalyser();
+      }
+      createMediaElementSource() {
+        return new LevelMockNode();
+      }
+      createGain() {
+        const isTrack = gainIndex === 0;
+        gainIndex += 1;
+        return new LevelMockGain(isTrack);
+      }
+      resume() {
+        return Promise.resolve();
+      }
+    }
+    const angularModule = { directive: () => angularModule };
+    const win = {
+      AudioContext: LevelMockContext,
+      performance: { now: () => fakeNow },
+      setTimeout,
+      clearTimeout,
+      setInterval(cb) {
+        const id = nextInterval++;
+        intervals.set(id, cb);
+        return id;
+      },
+      clearInterval(id) {
+        intervals.delete(id);
+      },
+    };
+    const ctx = {
+      Float32Array,
+      Uint8Array,
+      Promise,
+      URL,
+      angular: { module: () => angularModule },
+      console,
+      process: { versions: { electron: 'test' } },
+      window: win,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(source, ctx, { filename });
+    const api = win.Listen1AudioAnalysis;
+    api.setLoudnessNormalizationEnabled(true);
+    const loudNode = {
+      currentSrc: 'https://cdn.example/loud.m4s',
+      paused: false,
+      ended: false,
+      play() {},
+      pause() {},
+    };
+    const loudHowl = {
+      _sounds: [{ _node: loudNode, _paused: false }],
+      _webAudio: false,
+      _listen1TrackId: 'bitrack_v_loud-1',
+      _listen1NormalizationEnabled: true,
+    };
+    assert.strictEqual(api.ensureOutput(loudHowl), true);
+    assert.ok(
+      api.getLoudnessState().appliedGain < 0.75,
+      'uncached tracks must start with protective headroom instead of 1.0'
+    );
+    for (let step = 0; step < 30; step += 1) {
+      fakeNow += 50;
+      api.stepAdaptiveLoudness(50);
+    }
+    const loudSettledGain = api.getLoudnessState().appliedGain;
+    assert.ok(
+      loudSettledGain < 0.45,
+      `loud track must be attenuated smoothly (got ${loudSettledGain})`
+    );
+
+    // Switch to a very quiet uncached Bilibili track (0.045 amplitude)
+    gainIndex = 0;
+    currentAmplitude = 0.045;
+    currentAppliedGain = 1;
+    const quietNode = {
+      currentSrc: 'https://cdn.example/quiet.m4s',
+      paused: false,
+      ended: false,
+      play() {},
+      pause() {},
+    };
+    const quietHowl = {
+      _sounds: [{ _node: quietNode, _paused: false }],
+      _webAudio: false,
+      _listen1TrackId: 'bitrack_v_quiet-1',
+      _listen1NormalizationEnabled: true,
+    };
+    assert.strictEqual(api.ensureOutput(quietHowl), true);
+    for (let step = 0; step < 60; step += 1) {
+      fakeNow += 50;
+      api.stepAdaptiveLoudness(50);
+    }
+    const quietSettledGain = api.getLoudnessState().appliedGain;
+    assert.ok(
+      quietSettledGain > 1.8,
+      `quiet track must be boosted smoothly (got ${quietSettledGain})`
+    );
+    const loudEffective = 0.72 * loudSettledGain;
+    const quietEffective = 0.045 * quietSettledGain;
+    assert.ok(
+      Math.abs(20 * Math.log10(loudEffective / quietEffective)) < 3.5,
+      `quiet and loud tracks must converge within 3.5 dB (ratio ${loudEffective / quietEffective})`
+    );
+
+    // Regression 1: Dynamic music (quiet verses, loud chorus, vocal pauses,
+    // snare spikes, plus 1-tick post-gain analyser lag) must NOT pump mid-song!
+    let laggedGain = 0.72;
+    const origGetFloat = LevelMockAnalyser.prototype.getFloatTimeDomainData;
+    LevelMockAnalyser.prototype.getFloatTimeDomainData = function getLaggedFloat(target) {
+      const effectiveAmp = currentAmplitude * laggedGain;
+      laggedGain = currentAppliedGain;
+      for (let i = 0; i < target.length; i += 1) {
+        target[i] = effectiveAmp * Math.sin((2 * Math.PI * 997 * i) / 48000);
+      }
+    };
+    gainIndex = 0;
+    currentAmplitude = 0.24;
+    currentAppliedGain = 0.72;
+    laggedGain = 0.72;
+    const dynNode = {
+      currentSrc: 'https://cdn.example/dynamic-pop.m4s',
+      paused: false,
+      ended: false,
+      play() {},
+      pause() {},
+    };
+    const dynHowl = {
+      _sounds: [{ _node: dynNode, _paused: false }],
+      _webAudio: false,
+      _listen1TrackId: 'bitrack_v_dynamic-1',
+      _listen1NormalizationEnabled: true,
+    };
+    assert.strictEqual(api.ensureOutput(dynHowl), true);
+    // First 4 seconds: normal verse/chorus settle
+    for (let step = 0; step < 80; step += 1) {
+      currentAmplitude = step % 20 < 10 ? 0.24 : 0.34;
+      fakeNow += 50;
+      api.stepAdaptiveLoudness(50);
+    }
+    // Next 20 seconds: alternating quiet verse, vocal pauses, loud chorus + drum spikes
+    let minPostSettleGain = Infinity;
+    let maxPostSettleGain = 0;
+    for (let step = 0; step < 400; step += 1) {
+      const phase = step % 100;
+      if (phase < 10) currentAmplitude = 0.004; // silent breath / gap
+      else if (phase < 45) currentAmplitude = 0.14; // quiet verse (-6 dB)
+      else if (phase === 50 || phase === 65 || phase === 80) currentAmplitude = 0.55; // sharp drum hit
+      else currentAmplitude = 0.36; // loud chorus
+      fakeNow += 50;
+      const g = api.stepAdaptiveLoudness(50);
+      if (g < minPostSettleGain) minPostSettleGain = g;
+      if (g > maxPostSettleGain) maxPostSettleGain = g;
+    }
+    LevelMockAnalyser.prototype.getFloatTimeDomainData = origGetFloat;
+    const swingDb = 20 * Math.log10(maxPostSettleGain / minPostSettleGain);
+    assert.ok(
+      swingDb < 1.2,
+      `settled track gain must stay rock-steady without pumping (got ${swingDb.toFixed(2)} dB swing: ${minPostSettleGain.toFixed(3)}..${maxPostSettleGain.toFixed(3)})`
+    );
+
+    // Regression 2: Offline-analyzed high-crest track must stay pure offline-static
+    // (no peakDuck pumping loop, no active polling interval).
+    gainIndex = 0;
+    currentAmplitude = 0.95;
+    currentAppliedGain = 1;
+    const offlineNode = {
+      currentSrc: 'listen2-cache://audio/high-crest',
+      paused: false,
+      ended: false,
+      play() {},
+      pause() {},
+    };
+    const offlineHowl = {
+      _sounds: [{ _node: offlineNode, _paused: false }],
+      _webAudio: false,
+      _listen1TrackId: 'bitrack_v_offline-1',
+      _listen1TrackGain: 10 ** (1 / 20),
+      _listen1Loudness: {
+        integratedLufs: -20,
+        truePeakDbtp: -2,
+      },
+      _listen1NormalizationEnabled: true,
+    };
+    assert.strictEqual(api.ensureOutput(offlineHowl), true);
+    assert.strictEqual(
+      api.getLoudnessState().mode,
+      'offline-static',
+      'offline-analyzed tracks must use pure constant offline-static gain without peak-duck pumping'
+    );
+    assert.strictEqual(
+      intervals.size,
+      0,
+      'offline-static tracks must not run a polling leveler interval'
+    );
+    const offlineBefore = api.getLoudnessState().appliedGain;
+    for (let step = 0; step < 30; step += 1) {
+      fakeNow += 50;
+      api.stepAdaptiveLoudness(50);
+    }
+    assert.strictEqual(
+      api.getLoudnessState().appliedGain,
+      offlineBefore,
+      'offline-static gain must remain strictly constant across loud transients'
+    );
+
+    api.setLoudnessNormalizationEnabled(false);
+    assert.strictEqual(intervals.size, 0, 'disabling must clear the leveler interval');
+  }
+
   console.log('audio_visualizer_output_recovery.test.js: passed');
 }
 
